@@ -8,14 +8,13 @@ import {
   isAppManager,
   isBranchManagerOrAbove,
 } from './auth/rbacEngine'
-import { posEngine } from './pos/posEngine'
-import { inventoryEngine } from './inventory/inventoryEngine'
 import { operationsEngine } from './operations/operationsEngine'
 import { qualityPrintExcelEngine } from './ops/qualityPrintExcelEngine'
 import { executiveAndApkEngine } from './admin/executiveAndApkEngine'
 import PosFloorView from './pos/PosFloorView'
 import InventoryBomView from './inventory/InventoryBomView'
 import OpsQualityPrintView from './ops/OpsQualityPrintView'
+import HaccpChecklistView from './ops/HaccpChecklistView'
 import ShiftCloseView from './operations/ShiftCloseView'
 import { seedDemoData } from './lib/demoSeed'
 
@@ -65,15 +64,6 @@ const PRESET_USERS = [
   },
 ]
 
-const HACCP_CHECKLIST = [
-  { id: 'chk_cold_meat', title: 'حرارة ثلاجة اللحوم والأسماك', target: '0°C إلى 4°C' },
-  { id: 'chk_cold_prep', title: 'حرارة ثلاجة التحضير والألبان', target: '0°C إلى 5°C' },
-  { id: 'chk_freezer', title: 'حرارة الفريزر والتجميد', target: '-18°C أو أقل' },
-  { id: 'chk_hot_hold', title: 'حرارة حفظ الطعام الساخن / البوفيه', target: '63°C فأعلى' },
-  { id: 'chk_sanitation', title: 'نظافة الأسطح، السكاكين، وألواح التقطيع', target: 'تعقيم دوري ومفصول حسب الصنف' },
-  { id: 'chk_receiving', title: 'فحص استلام الخامات وتواريخ الصلاحية و FIFO', target: 'مطابقة المواصفات وتاريخ الإنتاج/الانتهاء' },
-]
-
 export default function App() {
   const [activeTab, setActiveTab] = useState('pos_order')
   const [activeUserId, setActiveUserId] = useState(PRESET_USERS[0].id)
@@ -81,7 +71,6 @@ export default function App() {
   const [allRestaurantsMode, setAllRestaurantsMode] = useState(false)
   const [dashboard, setDashboard] = useState(null)
   const [outboxCount, setOutboxCount] = useState(() => hybridStore.getOutboxCount())
-  const [checkedHaccpIds, setCheckedHaccpIds] = useState({})
   const [statusMessage, setStatusMessage] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -170,10 +159,6 @@ export default function App() {
         actor: currentUser,
       })
     })
-
-  const toggleChecklistItem = (id) => {
-    setCheckedHaccpIds((prev) => ({ ...prev, [id]: !prev[id] }))
-  }
 
   const kpis = dashboard?.kpis || {
     grossSales: 0,
@@ -315,200 +300,4 @@ export default function App() {
 
         <button
           type="button"
-          disabled={busy}
-          onClick={handleFlushSync}
-          style={{
-            padding: '9px 14px',
-            borderRadius: '6px',
-            border: '1px solid #ccc',
-            background: '#fff',
-            cursor: 'pointer',
-          }}
-        >
-          مزامنة Outbox ({outboxCount})
-        </button>
-      </nav>
-
-      {statusMessage && (
-        <div
-          style={{
-            padding: '10px 14px',
-            marginBottom: '12px',
-            background: '#eefaf0',
-            border: '1px solid #9fd4ab',
-            borderRadius: '6px',
-          }}
-        >
-          {statusMessage}
-        </div>
-      )}
-      {errorMessage && (
-        <div
-          style={{
-            padding: '10px 14px',
-            marginBottom: '12px',
-            background: '#fff1f0',
-            border: '1px solid #f5a39c',
-            borderRadius: '6px',
-          }}
-        >
-          {errorMessage}
-        </div>
-      )}
-
-      {/* تبويب الأوردر والشيكات ومحاسبة الطاولات */}
-      {activeTab === 'pos_order' && (
-        <section>
-          <PosFloorView currentUser={currentUser} onCheckUpdated={refreshAll} />
-        </section>
-      )}
-
-      {/* تبويب الهاسب وقوائم المتابعة اليومية */}
-      {activeTab === 'haccp' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div
-            style={{
-              border: '1px solid #ddd',
-              borderRadius: '8px',
-              padding: '16px',
-              background: '#fff',
-            }}
-          >
-            <h2 style={{ marginTop: 0, fontSize: '18px' }}>قوائم متابعة الهاسب (HACCP Checklists)</h2>
-            <p style={{ color: '#555', marginTop: 0 }}>
-              راجع بنود المتابعة اليومية، علّم على البند اللي تم فحصه، أو سجّل قراءة مباشرة في سجل الهاسب.
-            </p>
-
-            <div style={{ display: 'grid', gap: '10px' }}>
-              {HACCP_CHECKLIST.map((item) => {
-                const isDone = Boolean(checkedHaccpIds[item.id])
-                return (
-                  <div
-                    key={item.id}
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: '10px 12px',
-                      border: '1px solid #e5e5e5',
-                      borderRadius: '6px',
-                      background: isDone ? '#f6fff8' : '#fafafa',
-                    }}
-                  >
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={isDone}
-                        onChange={() => toggleChecklistItem(item.id)}
-                      />
-                      <strong>{item.title}</strong>
-                      <span style={{ color: '#555', fontSize: '13px' }}>({item.target})</span>
-                    </label>
-
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleSampleHaccp(item.title, 2.5)}
-                      style={{
-                        padding: '6px 12px',
-                        borderRadius: '5px',
-                        border: '1px solid #bbb',
-                        background: '#fff',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      تسجيل قراءة مطابقة
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-
-          <OpsQualityPrintView currentUser={currentUser} onOpsUpdated={refreshAll} />
-        </section>
-      )}
-
-      {/* تبويب المخزون والـ BOM */}
-      {activeTab === 'inventory' && (
-        <section>
-          <InventoryBomView currentUser={currentUser} onInventoryUpdated={refreshAll} />
-        </section>
-      )}
-
-      {/* تبويب الوردية والخزينة */}
-      {activeTab === 'shift' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSampleTreasury}
-              style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid #ccc', cursor: 'pointer' }}
-            >
-              إيداع خزينة (2500)
-            </button>
-          </div>
-          <ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
-        </section>
-      )}
-
-      {/* تبويب المؤشرات وسجل المراجعة */}
-      {activeTab === 'audit' && (
-        <section style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
-              gap: '12px',
-            }}
-          >
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>إجمالي المبيعات</div>
-              <strong>{kpis.grossSales}</strong>
-            </div>
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>الشيكات الفعلية</div>
-              <strong>{kpis.activeChecksCount}</strong>
-            </div>
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>أوفيسر / ضيافة</div>
-              <strong>{kpis.officerAndComplimentaryCount}</strong>
-            </div>
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>تنبيهات المخزون / HACCP</div>
-              <strong>
-                {kpis.unresolvedStockAlerts} / {kpis.unresolvedHaccpAlerts}
-              </strong>
-            </div>
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>صافي حركة الخزينة</div>
-              <strong>{kpis.netTreasuryFlow}</strong>
-            </div>
-            <div style={{ padding: '12px', border: '1px solid #e2e2e2', borderRadius: '6px' }}>
-              <div>صلاحية حذف صنف من الشيك</div>
-              <strong>{isBranchManagerOrAbove(currentUser) ? 'متاحة' : 'مقيدة'}</strong>
-            </div>
-          </div>
-
-          <div style={{ border: '1px solid #e2e2e2', borderRadius: '8px', padding: '14px' }}>
-            <h2 style={{ marginTop: 0, fontSize: '18px' }}>آخر سجلات المراجعة (Audit Log)</h2>
-            {!dashboard?.recentAuditLogs?.length ? (
-              <p style={{ color: '#666', margin: 0 }}>لا توجد سجلات مراجعة بعد.</p>
-            ) : (
-              <ul style={{ margin: 0, paddingRight: '20px' }}>
-                {dashboard.recentAuditLogs.slice(0, 8).map((log) => (
-                  <li key={log.id} style={{ marginBottom: '6px' }}>
-                    <strong>{log.action}</strong> — بواسطة {log.actorName || log.actorId || 'نظام'} ({log.entityType})
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
-      )}
-    </main>
-  )
-}
+          disabled={busy
