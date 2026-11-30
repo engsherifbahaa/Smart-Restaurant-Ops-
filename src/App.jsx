@@ -365,4 +365,6 @@ export default function App() {
   )
 }
 import PosFloorView from './pos/PosFloorView'
+<PosFloorView currentUser={currentUser} onCheckUpdated={refreshAll} />
+
 
