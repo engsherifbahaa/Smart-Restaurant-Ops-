@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import AdminV2View from './admin/AdminV2View'
 import PosV3View from './pos/PosV3View'
 import KdsV4View from './pos/KdsV4View'
-
+import PosKdsV6View from './pos/PosKdsV6View
 
 const MODULES = [
   { id: 'dashboard', ico: '⌂', label: 'لوحة التحكم' },
