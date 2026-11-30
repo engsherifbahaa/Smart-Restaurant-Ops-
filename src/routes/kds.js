@@ -468,5 +468,111 @@ router.post('/orders/:orderId/serve', async (req, res, next) => {
     client.release();
   }
 });
+/**
+ * POST /api/kds/orders/:orderId/close
+ * Body: { actor_user_id?: number }
+ */
+router.post('/orders/:orderId/close', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const orderId = Number(req.params.orderId);
+    const actorUserId = req.body?.actor_user_id
+      ? Number(req.body.actor_user_id)
+      : (req.user?.id ? Number(req.user.id) : null);
+
+    if (!orderId || Number.isNaN(orderId)) {
+      return res.status(400).json({ error: 'orderId غير صالح' });
+    }
+
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, restaurant_id, branch_id, table_id, order_type, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'الطلب غير موجود' });
+    }
+
+    const order = orderRes.rows[0];
+    const currentStatus = normalizeStatus(order.status) || 'OPEN';
+
+    if (currentStatus === 'CLOSED') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'الطلب مغلق بالفعل' });
+    }
+
+    if (['CANCELLED', 'VOID'].includes(currentStatus)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `لا يمكن إغلاق طلب بحالة ${currentStatus}` });
+    }
+
+    const unfinishedRes = await client.query(
+      `SELECT COUNT(*)::int AS unfinished_count
+       FROM order_items
+       WHERE order_id = $1
+         AND is_cancelled = false
+         AND UPPER(COALESCE(status, 'PENDING')) NOT IN ('READY', 'SERVED')`,
+      [orderId]
+    );
+
+    if (unfinishedRes.rows[0].unfinished_count > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'لا يمكن إغلاق الطلب لوجود أصناف لم تجهز أو لم تُسلّم بعد'
+      });
+    }
+
+    const closedOrderRes = await client.query(
+      `UPDATE orders
+       SET status = 'CLOSED',
+           closed_at = COALESCE(closed_at, NOW())
+       WHERE id = $1
+       RETURNING id, restaurant_id, branch_id, table_id, status, closed_at`,
+      [orderId]
+    );
+
+    if (order.table_id) {
+      await client.query(
+        `UPDATE dining_tables
+         SET status = 'AVAILABLE'
+         WHERE id = $1`,
+        [order.table_id]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs (
+         restaurant_id, branch_id, actor_user_id, action, entity_type, entity_id, reason, after_data
+       )
+       VALUES ($1, $2, $3, 'ORDER_CLOSED', 'orders', $4, $5, $6::jsonb)`,
+      [
+        order.restaurant_id,
+        order.branch_id,
+        actorUserId,
+        String(order.id),
+        'إغلاق الأوردر بعد التقديم',
+        JSON.stringify({ order_id: order.id, status: 'CLOSED', table_id: order.table_id })
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    return res.json({
+      order: closedOrderRes.rows[0],
+      closed: true
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
 
 module.exports = router;
