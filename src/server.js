@@ -6,6 +6,9 @@ const branchRoutes = require('./routes/branches');
 const orderRoutes = require('./routes/orders');
 const menuRoutes = require('./routes/menu');
 const { pool } = require('./db');
+const kdsRoutes = require('./routes/kds');
+app.use('/api/kds', kdsRoutes);
+
 
 const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*'}));
