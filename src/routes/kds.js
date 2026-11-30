@@ -359,5 +359,114 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
     client.release();
   }
 });
+/**
+ * POST /api/kds/orders/:orderId/serve
+ * Body: { actor_user_id?: number, release_table?: boolean }
+ */
+router.post('/orders/:orderId/serve', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const orderId = Number(req.params.orderId);
+    const actorUserId = req.body?.actor_user_id
+      ? Number(req.body.actor_user_id)
+      : (req.user?.id ? Number(req.user.id) : null);
+    const releaseTable = req.body?.release_table !== false;
+
+    if (!orderId || Number.isNaN(orderId)) {
+      return res.status(400).json({ error: 'orderId غير صالح' });
+    }
+
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, restaurant_id, branch_id, table_id, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'الطلب غير موجود' });
+    }
+
+    const order = orderRes.rows[0];
+    const currentStatus = normalizeStatus(order.status) || 'OPEN';
+
+    if (['CANCELLED', 'VOID', 'CLOSED'].includes(currentStatus)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `لا يمكن تقديم طلب بحالة ${currentStatus}` });
+    }
+
+    const unreadyRes = await client.query(
+      `SELECT COUNT(*)::int AS unready_count
+       FROM order_items
+       WHERE order_id = $1
+         AND is_cancelled = false
+         AND UPPER(COALESCE(status, 'PENDING')) <> 'READY'`,
+      [orderId]
+    );
+
+    if (unreadyRes.rows[0].unready_count > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'لا يمكن تأكيد التقديم قبل جاهزية جميع الأصناف' });
+    }
+
+    await client.query(
+      `UPDATE order_items
+       SET status = 'SERVED',
+           served_at = COALESCE(served_at, NOW())
+       WHERE order_id = $1
+         AND is_cancelled = false`,
+      [orderId]
+    );
+
+    const updatedOrderRes = await client.query(
+      `UPDATE orders
+       SET status = 'SERVED',
+           closed_at = COALESCE(closed_at, NOW())
+       WHERE id = $1
+       RETURNING id, restaurant_id, branch_id, table_id, status, closed_at`,
+      [orderId]
+    );
+
+    if (releaseTable && order.table_id) {
+      await client.query(
+        `UPDATE dining_tables
+         SET status = 'AVAILABLE'
+         WHERE id = $1`,
+        [order.table_id]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs (
+         restaurant_id, branch_id, actor_user_id, action, entity_type, entity_id, reason, after_data
+       )
+       VALUES ($1, $2, $3, 'ORDER_SERVED_FROM_POS', 'orders', $4, $5, $6::jsonb)`,
+      [
+        order.restaurant_id,
+        order.branch_id,
+        actorUserId,
+        String(order.id),
+        'تأكيد تقديم الطلب من شاشة POS',
+        JSON.stringify({ order_id: order.id, status: 'SERVED', table_id: order.table_id })
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    return res.json({
+      order: updatedOrderRes.rows[0],
+      served: true
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
 
 module.exports = router;
