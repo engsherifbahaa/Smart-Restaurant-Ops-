@@ -8,7 +8,7 @@ const STAGES = [
   { key: 'ready', label: 'جاهز' },
 ]
 
-export default function PosKdsV6View({ currentUser = null }) {
+export default function PosKdsV6View({ currentUser = null, apiBaseUrl = '' }) {
   const scope = useMemo(
     () => ({
       restaurantId: currentUser?.restaurantId || 'rest_main',
@@ -25,6 +25,7 @@ export default function PosKdsV6View({ currentUser = null }) {
   const [table, setTable] = useState('T01')
   const [note, setNote] = useState('')
   const [stationFilter, setStationFilter] = useState('all')
+  const [servingOrderId, setServingOrderId] = useState(null)
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
 
@@ -86,6 +87,64 @@ export default function PosKdsV6View({ currentUser = null }) {
     setState((prev) => v6OrderKdsEngine.cancelOrderItem(prev, { orderId, itemId, reason, actor: currentUser }))
   }
 
+  const handleServeOrder = async (order) => {
+    setError('')
+    setFeedback('')
+    setServingOrderId(order.id)
+
+    try {
+      // محاولة مزامنة التقديم مع الـ API إذا كان order.id رقميًا متاحًا في قاعدة البيانات
+      if (Number.isInteger(Number(order.id)) && Number(order.id) > 0) {
+        const res = await fetch(`${apiBaseUrl}/api/kds/orders/${Number(order.id)}/serve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            actor_user_id: currentUser?.id || null,
+            release_table: true,
+          }),
+        })
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}))
+          throw new Error(data.error || 'تعذر تأكيد تقديم الطلب من الخادم')
+        }
+      }
+
+      // تحديث حالة الأصناف النشطة إلى served في حالة الواجهة الحالية
+      setState((prev) => ({
+        ...prev,
+        orders: prev.orders.map((ord) => {
+          if (ord.id !== order.id) return ord
+          return {
+            ...ord,
+            status: 'served',
+            servedAt: new Date().toISOString(),
+            items: ord.items.map((itm) =>
+              itm.isCancelled ? itm : { ...itm, status: 'served', servedAt: new Date().toISOString() }
+            ),
+          }
+        }),
+        events: [
+          {
+            id: `srv_${Date.now()}`,
+            orderId: order.id,
+            eventType: 'ORDER_SERVED',
+            fromStatus: 'ready',
+            toStatus: 'served',
+            reason: 'تم تأكيد التقديم من POS',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.events,
+        ],
+      }))
+
+      setFeedback(`تم تأكيد تقديم الطلب #${order.orderNumber || order.id} (SERVED).`)
+    } catch (err) {
+      setError(err?.message || 'تعذر تأكيد تقديم الطلب')
+    } finally {
+      setServingOrderId(null)
+    }
+  }
+
   const handleCloseOrder = (orderId) => {
     setError('')
     setFeedback('')
@@ -96,6 +155,18 @@ export default function PosKdsV6View({ currentUser = null }) {
       setError(err?.message || 'لا يمكن إغلاق الأوردر')
     }
   }
+
+  const isOrderReadyForServing = (ord) => {
+    if (!ord || ord.status === 'closed' || ord.status === 'served') return false
+    const activeItems = (ord.items || []).filter((i) => !i.isCancelled)
+    if (!activeItems.length) return false
+    return activeItems.every((i) => String(i.status).toLowerCase() === 'ready')
+  }
+
+  const activePosOrders = useMemo(
+    () => state.orders.filter((ord) => ord.status !== 'closed'),
+    [state.orders]
+  )
 
   const kdsTickets = useMemo(() => {
     const list = []
@@ -199,6 +270,64 @@ export default function PosKdsV6View({ currentUser = null }) {
                 </div>
               ))}
             </div>
+
+            {activePosOrders.length > 0 && (
+              <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
+                <h4 style={{ margin: '0 0 10px' }}>متابعة جاهزية الأوردرات في POS</h4>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {activePosOrders.map((ord) => {
+                    const readyForServing = isOrderReadyForServing(ord)
+                    const isServed = ord.status === 'served'
+                    return (
+                      <div
+                        key={ord.id}
+                        style={{
+                          border: `1px solid ${readyForServing ? '#10b981' : '#e2e8f0'}`,
+                          background: readyForServing ? '#ecfdf5' : '#f8fafc',
+                          borderRadius: '8px',
+                          padding: '10px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                        }}
+                      >
+                        <div>
+                          <strong>طلب #{ord.orderNumber}</strong> · {ord.table} ·{' '}
+                          <span>
+                            {isServed
+                              ? 'تم التقديم (SERVED)'
+                              : readyForServing
+                              ? 'جاهز للتقديم (READY)'
+                              : `قيد التنفيذ (${ord.status})`}
+                          </span>
+                        </div>
+
+                        {readyForServing && (
+                          <button
+                            type="button"
+                            disabled={servingOrderId === ord.id}
+                            onClick={() => handleServeOrder(ord)}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              border: 0,
+                              background: '#047857',
+                              color: '#fff',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {servingOrderId === ord.id ? 'جاري التأكيد...' : 'تم التقديم (SERVED)'}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </section>
 
           <aside style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px' }}>
@@ -248,6 +377,83 @@ export default function PosKdsV6View({ currentUser = null }) {
                     </div>
                     <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                       <button type="button" onClick={() => adjustCartQty(c.id, -1)} style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}>−</button>
+                      <span>{c.q}</span>
+                      <button type="button" onClick={() => adjustCartQty(c.id, 1)} style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}>+</button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div style={{ fontSize: '18px', fontWeight: 700, margin: '12px 0' }}>الإجمالي: {cartTotal} EGP</div>
+
+            <button
+              type="button"
+              onClick={handleSendOrder}
+              style={{ width: '100%', padding: '10px', borderRadius: '8px', border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+            >
+              إرسال الطلب للمحطات
+            </button>
+          </aside>
+        </div>
+      )}
+
+      {viewMode === 'kds' && (
+        <section style={{ background: '#111827', color: '#f8fafc', borderRadius: '12px', padding: '14px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+            <h3 style={{ margin: 0 }}>متابعة المحطات — KDS (حسب الصنف)</h3>
+            <select
+              value={stationFilter}
+              onChange={(e) => setStationFilter(e.target.value)}
+              style={{ padding: '8px 12px', borderRadius: '8px', background: '#1e293b', color: '#fff', border: '1px solid #475569' }}
+            >
+              {STATIONS.map((s) => (
+                <option key={s} value={s}>
+                  {s === 'all' ? 'كل المحطات' : s}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+            {STAGES.map((st) => {
+              const stageTickets = kdsTickets.filter((t) => t.item.status === st.key)
+              return (
+                <div key={st.key} style={{ background: '#1e293b', borderRadius: '10px', padding: '12px' }}>
+                  <h4 style={{ margin: '0 0 10px' }}>{st.label} ({stageTickets.length})</h4>
+                  {!stageTickets.length ? (
+                    <div style={{ color: '#94a3b8', fontSize: '13px', textAlign: 'center', padding: '20px 8px' }}>لا توجد أصناف</div>
+                  ) : (
+                    stageTickets.map(({ order, item }) => {
+                      const mins = v6OrderKdsEngine.getPrepDurationMinutes(item)
+                      return (
+                        <div key={item.id} style={{ background: '#f8fafc', color: '#0f172a', borderRadius: '8px', padding: '10px', marginBottom: '10px', borderRight: '4px solid #0f766e' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: '14px' }}>
+                            <span>طلب #{order.orderNumber} · {order.table}</span>
+                            <span style={{ fontSize: '11px', background: '#e2e8f0', padding: '2px 7px', borderRadius: '12px' }}>{item.station}</span>
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#475569', margin: '4px 0' }}>
+                            {order.orderType} · كابتن: {order.captainName} · زمن: {mins} د
+                          </div>
+                          <div style={{ fontWeight: 600, margin: '6px 0' }}>{item.quantity} × {item.name}</div>
+                          {item.note && <div style={{ background: '#fef3c7', padding: '5px 7px', borderRadius: '6px', fontSize: '12px', marginBottom: '6px' }}>ملاحظة: {item.note}</div>}
+
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {item.status === 'new' && (
+                              <button type="button" onClick={() => handleItemStatus(order.id, item.id, 'preparing')} style={{ padding: '6px 9px', borderRadius: '6px', border: 0, background: '#0f172a', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                                استلام / بدء
+                              </button>
+                            )}
+                            {item.status === 'preparing' && (
+                              <>
+                                <button type="button" onClick={() => handleItemStatus(order.id, item.id, 'ready')} style={{ padding: '6px 9px', borderRadius: '6px', border: 0, background: '#047857', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                                  جاهز
+                                </button>
+                                <button type="button" onClick={() => handleItemStatus(order.id, item.id, 'new')} style={{ padding: '6px 9px', borderRadius: '6px', border: 0, background: '#64748b', color: '#fff', fontSize: '12px', cursor: 'pointer' }}>
+                                  رجوع
+                                </button>
+                              </>
+             r' }}>−</button>
                       <span>{c.q}</span>
                       <button type="button" onClick={() => adjustCartQty(c.id, 1)} style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}>+</button>
                     </div>
