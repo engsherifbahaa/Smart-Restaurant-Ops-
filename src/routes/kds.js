@@ -575,4 +575,180 @@ router.post('/orders/:orderId/close', async (req, res, next) => {
   }
 });
 
+/**
+ * POST /api/kds/orders/:orderId/serve
+ * Body: { actor_user_id?: number, release_table?: boolean }
+ */
+router.post('/orders/:orderId/serve', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const orderId = Number(req.params.orderId);
+    const actorUserId = req.body?.actor_user_id
+      ? Number(req.body.actor_user_id)
+      : (req.user?.id ? Number(req.user.id) : null);
+    const releaseTable = req.body?.release_table !== false;
+
+    if (!orderId || Number.isNaN(orderId)) {
+      return res.status(400).json({ error: 'orderId غير صالح' });
+    }
+
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, restaurant_id, branch_id, table_id, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'الطلب غير موجود' });
+    }
+
+    const order = orderRes.rows[0];
+    const currentStatus = normalizeStatus(order.status) || 'OPEN';
+
+    if (['CANCELLED', 'VOID', 'CLOSED'].includes(currentStatus)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `لا يمكن تقديم طلب بحالة ${currentStatus}` });
+    }
+
+    const unreadyRes = await client.query(
+      `SELECT COUNT(*)::int AS unready_count
+       FROM order_items
+       WHERE order_id = $1
+         AND is_cancelled = false
+         AND UPPER(COALESCE(status, 'PENDING')) <> 'READY'`,
+      [orderId]
+    );
+
+    if (unreadyRes.rows[0].unready_count > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'لا يمكن تأكيد التقديم قبل جاهزية جميع الأصناف' });
+    }
+
+    // 1. فك مكونات الأصناف الهرمية حتى الخامات البدائية (RAW) وحساب إجمالي الخصم
+    const inventoryDeductRes = await client.query(
+      `
+      WITH RECURSIVE order_menu_items AS (
+        SELECT menu_item_id, SUM(quantity)::numeric(14,6) AS total_qty
+        FROM order_items
+        WHERE order_id = $1 AND is_cancelled = false AND menu_item_id IS NOT NULL
+        GROUP BY menu_item_id
+      ),
+      bom_tree AS (
+        SELECT
+          bc.component_item_id AS item_id,
+          ((omi.total_qty * bc.quantity_required) / NULLIF(parent.yield_qty, 0))::numeric(14, 6) AS required_qty,
+          1 AS depth,
+          ARRAY[parent.id, bc.component_item_id] AS visited_path
+        FROM order_menu_items omi
+        JOIN bom_components bc ON bc.parent_item_id = omi.menu_item_id
+        JOIN stock_items parent ON parent.id = bc.parent_item_id
+
+        UNION ALL
+
+        SELECT
+          bc.component_item_id AS item_id,
+          ((bt.required_qty * bc.quantity_required) / NULLIF(parent.yield_qty, 0))::numeric(14, 6) AS required_qty,
+          bt.depth + 1,
+          bt.visited_path || bc.component_item_id
+        FROM bom_tree bt
+        JOIN stock_items curr ON curr.id = bt.item_id
+        JOIN bom_components bc ON bc.parent_item_id = bt.item_id
+        JOIN stock_items parent ON parent.id = bc.parent_item_id
+        WHERE UPPER(curr.item_type) <> 'RAW'
+          AND NOT (bc.component_item_id = ANY(bt.visited_path))
+      )
+      SELECT
+        si.id AS raw_item_id,
+        si.name AS raw_item_name,
+        ROUND(SUM(bt.required_qty)::numeric, 4) AS total_deduct_qty
+      FROM bom_tree bt
+      JOIN stock_items si ON si.id = bt.item_id
+      WHERE UPPER(si.item_type) = 'RAW'
+      GROUP BY si.id, si.name;
+      `,
+      [orderId]
+    );
+
+    // 2. تنفيذ الخصم المباشر من المخزون لكل خامة بدائية
+    for (const raw of inventoryDeductRes.rows) {
+      await client.query(
+        `
+        UPDATE stock_items
+        SET current_stock = current_stock - $1
+        WHERE id = $2 AND branch_id = $3
+        `,
+        [raw.total_deduct_qty, raw.raw_item_id, order.branch_id]
+      );
+    }
+
+    // 3. تحديث حالة الأصناف إلى SERVED
+    await client.query(
+      `UPDATE order_items
+       SET status = 'SERVED',
+           served_at = COALESCE(served_at, NOW())
+       WHERE order_id = $1
+         AND is_cancelled = false`,
+      [orderId]
+    );
+
+    // 4. تحديث حالة الأوردر وإخلاء الطاولة
+    const updatedOrderRes = await client.query(
+      `UPDATE orders
+       SET status = 'SERVED',
+           closed_at = COALESCE(closed_at, NOW())
+       WHERE id = $1
+       RETURNING id, restaurant_id, branch_id, table_id, status, closed_at`,
+      [orderId]
+    );
+
+    if (releaseTable && order.table_id) {
+      await client.query(
+        `UPDATE dining_tables
+         SET status = 'AVAILABLE'
+         WHERE id = $1`,
+        [order.table_id]
+      );
+    }
+
+    // 5. تسجيل حدث التقديم وخصم المخزون
+    await client.query(
+      `INSERT INTO audit_logs (
+         restaurant_id, branch_id, actor_user_id, action, entity_type, entity_id, reason, after_data
+       )
+       VALUES ($1, $2, $3, 'ORDER_SERVED_WITH_BOM_DEDUCTION', 'orders', $4, $5, $6::jsonb)`,
+      [
+        order.restaurant_id,
+        order.branch_id,
+        actorUserId,
+        String(order.id),
+        'تأكيد التقديم وخصم الخامات البدائية تلقائيًا',
+        JSON.stringify({
+          order_id: order.id,
+          status: 'SERVED',
+          table_id: order.table_id,
+          deducted_raw_items: inventoryDeductRes.rows
+        })
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    return res.json({
+      order: updatedOrderRes.rows[0],
+      served: true,
+      deducted_items_count: inventoryDeductRes.rows.length
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
 module.exports = router;
