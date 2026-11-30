@@ -1,577 +1,304 @@
-// Smart Restaurant Ops — الواجهة التشغيلية الرئيسية بالتنسيق الموحد والتبويبات
-import React, { useCallback, useEffect, useState } from 'react'
-import { hybridStore } from './cloud/hybridStore'
-import {
-  PLATFORM_ROLES,
-  RESTAURANT_ROLES,
-  buildScopeForUser,
-  isAppManager,
-  isBranchManagerOrAbove,
-} from './auth/rbacEngine'
-import { operationsEngine } from './operations/operationsEngine'
-import { qualityPrintExcelEngine } from './ops/qualityPrintExcelEngine'
-import { executiveAndApkEngine } from './admin/executiveAndApkEngine'
-import PosFloorView from './pos/PosFloorView'
-import InventoryBomView from './inventory/InventoryBomView'
-import OpsQualityPrintView from './ops/OpsQualityPrintView'
-import HaccpChecklistView from './ops/HaccpChecklistView'
-import ShiftCloseView from './operations/ShiftCloseView'
-import { seedDemoData } from './lib/demoSeed'
+import React, { useState } from 'react'
 
-const PRESET_USERS = [
-  {
-    id: 'usr_super',
-    name: 'شريف بهاء (مالك التطبيق)',
-    platformRole: PLATFORM_ROLES.SUPER_ADMIN,
-    restaurantId: 'rest_main',
-    branchId: 'br_1',
-    roles: [RESTAURANT_ROLES.RESTAURANT_OWNER],
-  },
-  {
-    id: 'usr_owner',
-    name: 'مالك المطعم',
-    platformRole: PLATFORM_ROLES.NONE,
-    restaurantId: 'rest_main',
-    branchId: 'br_1',
-    roles: [RESTAURANT_ROLES.RESTAURANT_OWNER],
-  },
-  {
-    id: 'usr_bm',
-    name: 'مدير الفرع',
-    platformRole: PLATFORM_ROLES.NONE,
-    restaurantId: 'rest_main',
-    branchId: 'br_1',
-    roles: [RESTAURANT_ROLES.BRANCH_MANAGER],
-  },
-  {
-    id: 'usr_dm_kit',
-    name: 'مدير قسم المطبخ',
-    platformRole: PLATFORM_ROLES.NONE,
-    restaurantId: 'rest_main',
-    branchId: 'br_1',
-    department: 'kitchen',
-    managedDepartments: ['kitchen'],
-    roles: [RESTAURANT_ROLES.DEPARTMENT_MANAGER, RESTAURANT_ROLES.HEAD_CHEF],
-  },
-  {
-    id: 'usr_cap',
-    name: 'كابتن الصالة',
-    platformRole: PLATFORM_ROLES.NONE,
-    restaurantId: 'rest_main',
-    branchId: 'br_1',
-    department: 'floor',
-    roles: [RESTAURANT_ROLES.CAPTAIN],
-  },
+const MODULES = [
+  { id: 'dashboard', ico: '⌂', label: 'لوحة التحكم' },
+  { id: 'pos', ico: '▣', label: 'المبيعات POS' },
+  { id: 'menu_recipes', ico: '🍽', label: 'المنيو والوصفات' },
+  { id: 'inventory', ico: '▤', label: 'المخازن والمخزون' },
+  { id: 'purchasing', ico: '🛒', label: 'المشتريات والموردين' },
+  { id: 'finance', ico: '₪', label: 'المالية والخزائن' },
+  { id: 'hr', ico: '♙', label: 'الموارد البشرية' },
+  { id: 'operations', ico: '☑', label: 'التشغيل والمهام' },
+  { id: 'food_safety', ico: '✓', label: 'سلامة الغذاء' },
+  { id: 'maintenance', ico: '⚙', label: 'الصيانة والأصول' },
+  { id: 'reports', ico: '▥', label: 'التقارير' },
+  { id: 'settings', ico: '⚙', label: 'الإعدادات' },
 ]
 
-const THEME = {
-  pageBg: '#f4f6f9',
-  cardBg: '#ffffff',
-  subtleBg: '#f8fafc',
-  border: '#e2e8f0',
-  text: '#0f172a',
-  muted: '#475569',
-  primary: '#0f172a',
-  primaryText: '#ffffff',
-  accent: '#15803d',
-  accentBg: '#f0fdf4',
-  accentBorder: '#86efac',
-  dangerBg: '#fef2f2',
-  dangerBorder: '#fca5a5',
-  dangerText: '#991b1b',
+const RESTAURANTS = [
+  { id: 'gosto_demo', name: 'Gosto — تجريبي', branches: ['الفرع الرئيسي', 'فرع تجريبي 2'] },
+  { id: 'demo_2', name: 'Restaurant Demo 2', branches: ['الفرع الرئيسي', 'فرع تجريبي 2'] },
+]
+
+const STYLES = `
+:root{
+  --bg:#f4f6f8;--panel:#fff;--ink:#172536;--muted:#718096;
+  --line:#e4e9ef;--accent:#137c70;--accent2:#e6f4f1;--nav:#15283b
 }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);font-family:Tahoma,Arial,sans-serif;color:var(--ink)}
+.shell{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
+.side{background:var(--nav);color:#fff;padding:22px 16px}
+.brand{font-size:22px;font-weight:700;margin-bottom:24px}
+.brand small{display:block;font-size:12px;color:#a9bfce;margin-top:5px}
+.nav button{display:flex;width:100%;align-items:center;gap:12px;border:0;background:transparent;color:#d5e1ea;text-align:right;padding:13px;border-radius:10px;font:inherit;cursor:pointer;margin:4px 0}
+.nav button:hover,.nav button.active{background:#24435b;color:#fff}
+.nav .ico{width:24px;text-align:center}
+.main{padding:24px 28px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.top h1{margin:0;font-size:25px}
+.muted{color:var(--muted);font-size:13px}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.controls select,.controls button{background:#fff;border:1px solid var(--line);padding:10px 12px;border-radius:9px;font:inherit;color:var(--ink)}
+.controls button{cursor:pointer}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:14px;margin:22px 0}
+.card,.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.metric{font-size:25px;font-weight:700;margin-top:9px}
+.label{font-size:13px;color:var(--muted)}
+.content{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
+.box h2{font-size:17px;margin:0 0 14px}
+.list{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.row:last-child{border:0;padding:0}
+.pill{background:var(--accent2);color:var(--accent);padding:5px 9px;border-radius:20px;font-size:12px}
+.placeholder{padding:40px 20px;text-align:center;color:var(--muted);background:#fbfcfd;border:1px dashed var(--line);border-radius:12px}
+.footer{margin-top:18px;color:var(--muted);font-size:12px}
+.login{position:fixed;inset:0;background:#13283a;display:flex;align-items:center;justify-content:center;padding:20px;z-index:10}
+.login-card{width:min(420px,100%);background:white;border-radius:18px;padding:30px}
+.login-card h1{margin:0 0 8px}
+.login-card label{display:block;margin-top:16px;font-size:13px}
+.login-card input{width:100%;padding:12px;margin-top:6px;border:1px solid var(--line);border-radius:10px;font:inherit}
+.login-card button{width:100%;padding:13px;margin-top:20px;background:var(--accent);color:#fff;border:0;border-radius:10px;font:inherit;cursor:pointer}
+.hidden{display:none}
+@media(max-width:900px){.shell{grid-template-columns:1fr}.side{padding:12px}.nav{display:grid;grid-template-columns:repeat(2,1fr)}.main{padding:16px}.cards{grid-template-columns:repeat(2,1fr)}.content{grid-template-columns:1fr}}
+@media(max-width:500px){.nav{grid-template-columns:1fr}.cards{grid-template-columns:1fr 1fr}}
+`
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('pos_order')
-  const [activeUserId, setActiveUserId] = useState(PRESET_USERS[0].id)
-  const [allBranchesMode, setAllBranchesMode] = useState(false)
-  const [allRestaurantsMode, setAllRestaurantsMode] = useState(false)
-  const [dashboard, setDashboard] = useState(null)
-  const [outboxCount, setOutboxCount] = useState(() => hybridStore.getOutboxCount())
-  const [statusMessage, setStatusMessage] = useState('')
-  const [errorMessage, setErrorMessage] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [loggedIn, setLoggedIn] = useState(false)
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [activeModuleId, setActiveModuleId] = useState('dashboard')
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState(RESTAURANTS[0].id)
+  const [selectedBranch, setSelectedBranch] = useState(RESTAURANTS[0].branches[0])
 
-  const currentUser = PRESET_USERS.find((u) => u.id === activeUserId) || PRESET_USERS[0]
+  const currentRestaurant =
+    RESTAURANTS.find((r) => r.id === selectedRestaurantId) || RESTAURANTS[0]
+  const currentModule =
+    MODULES.find((m) => m.id === activeModuleId) || MODULES[0]
 
-  const refreshAll = useCallback(async () => {
-    const scope = buildScopeForUser(currentUser, {
-      allBranches: allBranchesMode,
-      allRestaurants: allRestaurantsMode,
-    })
-    hybridStore.setScope(scope)
-    setOutboxCount(hybridStore.getOutboxCount(scope.restaurantId))
+  const handleRestaurantChange = (e) => {
+    const nextRest = RESTAURANTS.find((r) => r.id === e.target.value) || RESTAURANTS[0]
+    setSelectedRestaurantId(nextRest.id)
+    setSelectedBranch(nextRest.branches[0] || '')
+  }
 
-    const summary = await executiveAndApkEngine.buildExecutiveDashboard({
-      user: currentUser,
-      scopeOverrides: {
-        allBranches: allBranchesMode,
-        allRestaurants: allRestaurantsMode,
-      },
-    })
-    setDashboard(summary)
-  }, [currentUser, allBranchesMode, allRestaurantsMode])
-
-  useEffect(() => {
-    refreshAll()
-    const unsub = hybridStore.subscribe(() => {
-      setOutboxCount(hybridStore.getOutboxCount())
-    })
-    return unsub
-  }, [refreshAll])
-
-  const runAction = async (label, fn) => {
-    setBusy(true)
-    setErrorMessage('')
-    setStatusMessage('')
-    try {
-      await fn()
-      setStatusMessage(`تم تنفيذ: ${label}`)
-      await refreshAll()
-    } catch (err) {
-      setErrorMessage(err?.message || 'حدث خطأ أثناء تنفيذ العملية')
-    } finally {
-      setBusy(false)
+  const handleEnter = (e) => {
+    e.preventDefault()
+    if (!username.trim()) {
+      window.alert('اكتب اسم مستخدم للعرض التجريبي')
+      return
     }
+    setActiveModuleId('dashboard')
+    setLoggedIn(true)
   }
 
-  const handleSampleHaccp = (itemTitle = 'ثلاجة اللحوم والأسماك', tempValue = 2.5) =>
-    runAction(`تسجيل قراءة ${itemTitle}`, () =>
-      qualityPrintExcelEngine.recordHaccpReading({
-        restaurantId: currentUser.restaurantId || 'rest_main',
-        branchId: currentUser.branchId || 'br_1',
-        checkpointName: itemTitle,
-        category: 'temperature',
-        value: tempValue,
-        unit: 'C',
-        minAllowed: 0,
-        maxAllowed: 4,
-        actor: currentUser,
-      })
-    )
-
-  const handleSampleTreasury = () =>
-    runAction('تسجيل حركة إيداع بالخزينة', () =>
-      operationsEngine.recordTreasuryTransaction({
-        restaurantId: currentUser.restaurantId || 'rest_main',
-        branchId: currentUser.branchId || 'br_1',
-        type: 'deposit',
-        amount: 2500,
-        category: 'مبيعات وردية',
-        description: 'إيداع نقدي تجريبي',
-        actor: currentUser,
-      })
-    )
-
-  const handleFlushSync = () =>
-    runAction('مزامنة الطابور المحلي مع السحابة', () =>
-      hybridStore.flushOutbox(currentUser.restaurantId || 'rest_main')
-    )
-
-  const handleSeedDemo = () =>
-    runAction('تعبئة بيانات تجريبية (Demo Seed)', async () => {
-      await seedDemoData({
-        restaurantId: currentUser?.restaurantId || 'rest_main',
-        branchId: currentUser?.branchId || 'br_1',
-        actor: currentUser,
-      })
-    })
-
-  const kpis = dashboard?.kpis || {
-    grossSales: 0,
-    totalTips: 0,
-    activeChecksCount: 0,
-    officerAndComplimentaryCount: 0,
-    unresolvedStockAlerts: 0,
-    unresolvedHaccpAlerts: 0,
-    openMaintenanceTickets: 0,
-    treasuryDeposits: 0,
-    treasuryExpenses: 0,
-    netTreasuryFlow: 0,
+  const handleLogout = () => {
+    setPassword('')
+    setLoggedIn(false)
   }
-
-  const navTabs = [
-    { id: 'pos_order', label: 'الأوردر والشيكات (الكابتن)' },
-    { id: 'haccp', label: 'الهاسب (HACCP) والمتابعة' },
-    { id: 'inventory', label: 'المخزون والـ BOM' },
-    { id: 'shift', label: 'الوردية والخزينة' },
-    { id: 'audit', label: 'المؤشرات وسجل المراجعة' },
-  ]
-
-  const kpiCards = [
-    { label: 'إجمالي المبيعات', value: kpis.grossSales },
-    { label: 'الشيكات الفعلية', value: kpis.activeChecksCount },
-    { label: 'أوفيسر / ضيافة', value: kpis.officerAndComplimentaryCount },
-    { label: 'تنبيهات المخزون / HACCP', value: `${kpis.unresolvedStockAlerts} / ${kpis.unresolvedHaccpAlerts}` },
-    { label: 'صافي حركة الخزينة', value: kpis.netTreasuryFlow },
-    { label: 'صلاحية حذف صنف من الشيك', value: isBranchManagerOrAbove(currentUser) ? 'متاحة' : 'مقيدة' },
-  ]
 
   return (
-    <div
-      dir="rtl"
-      style={{
-        minHeight: '100vh',
-        background: THEME.pageBg,
-        color: THEME.text,
-        padding: '20px 14px',
-        lineHeight: 1.65,
-        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      }}
-    >
-      <main style={{ maxWidth: '1200px', margin: '0 auto' }}>
-        {/* الهيدر الرئيسي واختيار الدور والنطاق */}
-        <header
-          style={{
-            background: THEME.cardBg,
-            border: `1px solid ${THEME.border}`,
-            borderRadius: '12px',
-            padding: '16px 20px',
-            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '14px',
-          }}
-        >
-          <div>
-            <h1 style={{ margin: 0, fontSize: '22px', fontWeight: 700 }}>Smart Restaurant Ops</h1>
-            <div style={{ color: THEME.muted, fontSize: '13px', marginTop: '2px' }}>
-              المستخدم: <strong style={{ color: THEME.text }}>{currentUser.name}</strong> — الفرع:{' '}
-              <strong style={{ color: THEME.text }}>{currentUser.branchId || 'عام'}</strong>
-            </div>
-          </div>
+    <div dir="rtl" lang="ar">
+      <style>{STYLES}</style>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-            <select
-              aria-label="اختيار الدور النشط"
-              value={activeUserId}
-              onChange={(e) => setActiveUserId(e.target.value)}
-              style={{
-                padding: '8px 12px',
-                borderRadius: '8px',
-                border: `1px solid ${THEME.border}`,
-                background: THEME.subtleBg,
-                color: THEME.text,
-                fontSize: '13px',
-                cursor: 'pointer',
-              }}
-            >
-              {PRESET_USERS.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                fontSize: '13px',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                background: THEME.subtleBg,
-                border: `1px solid ${THEME.border}`,
-                cursor: 'pointer',
-              }}
-            >
+      {!loggedIn && (
+        <div id="login" className="login">
+          <form className="login-card" onSubmit={handleEnter}>
+            <h1>Restaurant ERP</h1>
+            <div className="muted">النظام الإداري للمطاعم</div>
+            <label>
+              اسم المستخدم
               <input
-                type="checkbox"
-                checked={allBranchesMode}
-                onChange={(e) => setAllBranchesMode(e.target.checked)}
+                id="user"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="أدخل اسم المستخدم"
               />
-              تجميع كل الفروع
             </label>
+            <label>
+              كلمة المرور
+              <input
+                id="pass"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="كلمة المرور"
+              />
+            </label>
+            <button type="submit">تسجيل الدخول للعرض التجريبي</button>
+            <p className="muted">
+              هذه نسخة تصميمية تجريبية؛ تسجيل الدخول غير متصل بخادم.
+            </p>
+          </form>
+        </div>
+      )}
 
-            {isAppManager(currentUser) && (
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: '13px',
-                  padding: '6px 10px',
-                  borderRadius: '8px',
-                  background: THEME.subtleBg,
-                  border: `1px solid ${THEME.border}`,
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={allRestaurantsMode}
-                  onChange={(e) => setAllRestaurantsMode(e.target.checked)}
-                />
-                كل المطاعم
-              </label>
-            )}
+      <div className="shell">
+        <aside className="side">
+          <div className="brand">
+            Restaurant ERP
+            <small>إدارة المطاعم والفروع</small>
           </div>
-        </header>
-
-        {/* شريط التبويبات والأدوات السريعة */}
-        <nav
-          aria-label="التبويبات التشغيلية"
-          style={{
-            background: THEME.cardBg,
-            border: `1px solid ${THEME.border}`,
-            borderRadius: '12px',
-            padding: '10px 14px',
-            marginTop: '12px',
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: '8px',
-            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
-          }}
-        >
-          {navTabs.map((tab) => {
-            const active = activeTab === tab.id
-            return (
+          <nav className="nav" id="nav" aria-label="القائمة الرئيسية">
+            {MODULES.map((m) => (
               <button
-                key={tab.id}
+                key={m.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                style={{
-                  padding: '8px 14px',
-                  borderRadius: '8px',
-                  border: active ? `1px solid ${THEME.primary}` : `1px solid ${THEME.border}`,
-                  background: active ? THEME.primary : THEME.subtleBg,
-                  color: active ? THEME.primaryText : THEME.text,
-                  fontWeight: active ? 600 : 500,
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
+                className={activeModuleId === m.id ? 'active' : ''}
+                onClick={() => setActiveModuleId(m.id)}
               >
-                {tab.label}
+                <span className="ico">{m.ico}</span>
+                <span>{m.label}</span>
               </button>
-            )
-          })}
+            ))}
+          </nav>
+        </aside>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginRight: 'auto' }}>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleSeedDemo}
-              style={{
-                padding: '8px 13px',
-                borderRadius: '8px',
-                border: `1px solid ${THEME.accentBorder}`,
-                background: THEME.accentBg,
-                color: THEME.accent,
-                fontWeight: 600,
-                fontSize: '13px',
-                cursor: busy ? 'not-allowed' : 'pointer',
-              }}
-            >
-              تعبئة بيانات تجريبية (Demo Seed)
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleFlushSync}
-              style={{
-                padding: '8px 13px',
-                borderRadius: '8px',
-                border: `1px solid ${THEME.border}`,
-                background: THEME.cardBg,
-                color: THEME.text,
-                fontSize: '13px',
-                cursor: busy ? 'not-allowed' : 'pointer',
-              }}
-            >
-              مزامنة Outbox ({outboxCount})
-            </button>
-          </div>
-        </nav>
-
-        {/* رسائل الحالة والخطأ */}
-        {statusMessage && (
-          <div
-            style={{
-              padding: '11px 16px',
-              marginTop: '12px',
-              background: THEME.accentBg,
-              border: `1px solid ${THEME.accentBorder}`,
-              color: THEME.accent,
-              borderRadius: '10px',
-              fontSize: '14px',
-              fontWeight: 500,
-            }}
-          >
-            {statusMessage}
-          </div>
-        )}
-
-        {errorMessage && (
-          <div
-            style={{
-              padding: '11px 16px',
-              marginTop: '12px',
-              background: THEME.dangerBg,
-              border: `1px solid ${THEME.dangerBorder}`,
-              color: THEME.dangerText,
-              borderRadius: '10px',
-              fontSize: '14px',
-              fontWeight: 500,
-            }}
-          >
-            {errorMessage}
-          </div>
-        )}
-
-        {/* محتوى التبويب النشط */}
-        <div style={{ marginTop: '14px' }}>
-          {activeTab === 'pos_order' && (
-            <section
-              style={{
-                background: THEME.cardBg,
-                border: `1px solid ${THEME.border}`,
-                borderRadius: '12px',
-                padding: '16px',
-                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-              }}
-            >
-              <PosFloorView currentUser={currentUser} onCheckUpdated={refreshAll} />
-            </section>
-          )}
-
-          {activeTab === 'haccp' && (
-            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <HaccpChecklistView currentUser={currentUser} onChecklistLogged={refreshAll} />
-              <div
-                style={{
-                  background: THEME.cardBg,
-                  border: `1px solid ${THEME.border}`,
-                  borderRadius: '12px',
-                  padding: '16px',
-                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-                }}
-              >
-                <OpsQualityPrintView currentUser={currentUser} onOpsUpdated={refreshAll} />
+        <main className="main">
+          <header className="top">
+            <div>
+              <h1 id="heading">{currentModule.label}</h1>
+              <div className="muted">
+                واجهة تأسيسية — النسخة الأولى ({currentRestaurant.name} — {selectedBranch})
               </div>
-            </section>
-          )}
-
-          {activeTab === 'inventory' && (
-            <section
-              style={{
-                background: THEME.cardBg,
-                border: `1px solid ${THEME.border}`,
-                borderRadius: '12px',
-                padding: '16px',
-                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-              }}
-            >
-              <InventoryBomView currentUser={currentUser} onInventoryUpdated={refreshAll} />
-            </section>
-          )}
-
-          {activeTab === 'shift' && (
-            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div
-                style={{
-                  background: THEME.cardBg,
-                  border: `1px solid ${THEME.border}`,
-                  borderRadius: '12px',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                }}
+            </div>
+            <div className="controls">
+              <select
+                id="restaurant"
+                aria-label="اختيار المطعم"
+                value={selectedRestaurantId}
+                onChange={handleRestaurantChange}
               >
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSampleTreasury}
-                  style={{
-                    padding: '8px 14px',
-                    borderRadius: '8px',
-                    border: `1px solid ${THEME.primary}`,
-                    background: THEME.primary,
-                    color: THEME.primaryText,
-                    fontSize: '13px',
-                    fontWeight: 500,
-                    cursor: busy ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  إيداع خزينة (2500)
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleSampleHaccp('مراجعة حرارة الوردية', 2.5)}
-                  style={{
-                    padding: '8px 14px',
-                    borderRadius: '8px',
-                    border: `1px solid ${THEME.border}`,
-                    background: THEME.subtleBg,
-                    color: THEME.text,
-                    fontSize: '13px',
-                    fontWeight: 500,
-                    cursor: busy ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  تسجيل قراءة حرارة سريعة
-                </button>
-              </div>
-
-              <div
-                style={{
-                  background: THEME.cardBg,
-                  border: `1px solid ${THEME.border}`,
-                  borderRadius: '12px',
-                  padding: '16px',
-                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-                }}
-              >
-                <ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
-              </div>
-            </section>
-          )}
-
-          {activeTab === 'audit' && (
-            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                  gap: '12px',
-                }}
-              >
-                {kpiCards.map((card) => (
-                  <div
-                    key={card.label}
-                    style={{
-                      background: THEME.cardBg,
-                      padding: '14px 16px',
-                      border: `1px solid ${THEME.border}`,
-                      borderRadius: '12px',
-                      boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
-                    }}
-                  >
-                    <div style={{ color: THEME.muted, fontSize: '13px' }}>{card.label}</div>
-                    <strong style={{ fontSize: '19px', display: 'block', marginTop: '4px' }}>{card.value}</strong>
-                  </div>
+                {RESTAURANTS.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
                 ))}
+              </select>
+              <select
+                id="branch"
+                aria-label="اختيار الفرع"
+                value={selectedBranch}
+                onChange={(e) => setSelectedBranch(e.target.value)}
+              >
+                {currentRestaurant.branches.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={handleLogout}>
+                خروج
+              </button>
+            </div>
+          </header>
+
+          {activeModuleId === 'dashboard' ? (
+            <>
+              <section className="cards" id="metrics">
+                <div className="card">
+                  <div className="label">المبيعات</div>
+                  <div className="metric">—</div>
+                  <div className="muted">بانتظار ربط البيانات</div>
+                </div>
+                <div className="card">
+                  <div className="label">الفواتير</div>
+                  <div className="metric">—</div>
+                  <div className="muted">بانتظار ربط البيانات</div>
+                </div>
+                <div className="card">
+                  <div className="label">المخزون</div>
+                  <div className="metric">—</div>
+                  <div className="muted">بانتظار ربط البيانات</div>
+                </div>
+                <div className="card">
+                  <div className="label">تنبيهات التشغيل</div>
+                  <div className="metric">—</div>
+                  <div className="muted">بانتظار ربط البيانات</div>
+                </div>
+              </section>
+
+              <section className="content">
+                <div className="box">
+                  <h2 id="boxTitle">ملخص النظام</h2>
+                  <div id="primary">
+                    <div className="placeholder">
+                      لوحة التحكم الرئيسية جاهزة كهيكل واجهة.
+                      <br />
+                      البيانات الفعلية ستظهر بعد بناء وحدات التشغيل وربط قاعدة البيانات.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="box">
+                  <h2>التنبيهات ومركز المتابعة</h2>
+                  <div className="list">
+                    <div className="row">
+                      <span>المكونات المعروضة</span>
+                      <span className="pill">Prototype</span>
+                    </div>
+                    <div className="row">
+                      <span>حالة الربط بقاعدة البيانات</span>
+                      <span className="pill">غير متصل</span>
+                    </div>
+                    <div className="row">
+                      <span>إدارة الصلاحيات</span>
+                      <span className="pill">قيد التصميم</span>
+                    </div>
+                    <div className="row">
+                      <span>سجل التدقيق</span>
+                      <span className="pill">قيد التصميم</span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </>
+          ) : (
+            <section className="content" style={{ marginTop: '22px' }}>
+              <div className="box">
+                <h2 id="boxTitle">{currentModule.label}</h2>
+                <div id="primary">
+                  <div className="placeholder">
+                    <strong>{currentModule.label}</strong>
+                    <br />
+                    <br />
+                    تم تجهيز مكان الوحدة ضمن الهيكل العام.
+                    <br />
+                    سيتم بناء وظائفها وربطها بالبيانات في مراحل التطوير التالية.
+                  </div>
+                </div>
               </div>
 
-              <div
-                style={{
-                  background: THEME.cardBg,
-                  border: `1px solid ${THEME.border}`,
-                  borderRadius: '12px',
-                  padding: '16px 20px',
-                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-                }}
-              >
-                <h2 style={{ marginTop: 0, fontSize: '17px', fontWeight: 700 }}>آخر سجلات المراجعة (Audit Log)</h2>
-                {!dashboard?.recentAuditLogs?.length ? (
-                  <p style={{ color: THEME.muted, margin: 0, fontSize: '14px' }}>لا توجد سجلات مراجعة بعد.</p>
-                ) : (
-                  <ul style={{ margin: 0, paddingRight: '20px', fontSize: '1
+              <div className="box">
+                <h2>التنبيهات ومركز المتابعة</h2>
+                <div className="list">
+                  <div className="row">
+                    <span>المكونات المعروضة</span>
+                    <span className="pill">Prototype</span>
+                  </div>
+                  <div className="row">
+                    <span>حالة الربط بقاعدة البيانات</span>
+                    <span className="pill">غير متصل</span>
+                  </div>
+                  <div className="row">
+                    <span>إدارة الصلاحيات</span>
+                    <span className="pill">قيد التصميم</span>
+                  </div>
+                  <div className="row">
+                    <span>سجل التدقيق</span>
+                    <span className="pill">قيد التصميم</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          <div className="footer">
+            Prototype V1 · بيانات العرض غير حقيقية · لا تستخدم لاتخاذ قرارات مالية
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}
