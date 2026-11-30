@@ -1,6 +1,5 @@
 node_modules
 dist
 .env
+.env.local
 .DS_Store
-VITE_SUPABASE_URL=https://wunqyllyrdoebnruwfyy.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_euaLJwXLmPeq7P_JLAwRXA_FvzF37ke
