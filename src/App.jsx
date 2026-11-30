@@ -13,6 +13,11 @@ import { inventoryEngine } from './inventory/inventoryEngine'
 import { operationsEngine } from './operations/operationsEngine'
 import { qualityPrintExcelEngine } from './ops/qualityPrintExcelEngine'
 import { executiveAndApkEngine } from './admin/executiveAndApkEngine'
+import PosFloorView from './pos/PosFloorView'
+import InventoryBomView from './inventory/InventoryBomView'
+import OpsQualityPrintView from './ops/OpsQualityPrintView'
+import ShiftCloseView from './operations/ShiftCloseView'
+import { seedDemoData } from './lib/demoSeed'
 
 const PRESET_USERS = [
   {
@@ -175,6 +180,15 @@ export default function App() {
       hybridStore.flushOutbox(currentUser.restaurantId || 'rest_main')
     )
 
+  const handleSeedDemo = () =>
+    runAction('تعبئة بيانات تجريبية (Demo Seed)', async () => {
+      await seedDemoData({
+        restaurantId: currentUser?.restaurantId || 'rest_main',
+        branchId: currentUser?.branchId || 'br_1',
+        actor: currentUser,
+      })
+    })
+
   const kpis = dashboard?.kpis || {
     grossSales: 0,
     totalTips: 0,
@@ -245,6 +259,9 @@ export default function App() {
       </header>
 
       <section style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', margin: '16px 0' }}>
+        <button type="button" disabled={busy} onClick={handleSeedDemo} style={{ padding: '8px 14px', fontWeight: 'bold' }}>
+          تعبئة بيانات تجريبية (Demo Seed)
+        </button>
         <button type="button" disabled={busy} onClick={handleSampleCheck} style={{ padding: '8px 14px' }}>
           فتح شيك + خصم BOM
         </button>
@@ -288,55 +305,4 @@ export default function App() {
         </div>
         <div style={{ padding: '12px', border: '1px solid #e2e2e2' }}>
           <div>أوفيسر / ضيافة</div>
-          <strong>{kpis.officerAndComplimentaryCount}</strong>
-        </div>
-        <div style={{ padding: '12px', border: '1px solid #e2e2e2' }}>
-          <div>تنبيهات المخزون / HACCP</div>
-          <strong>
-            {kpis.unresolvedStockAlerts} / {kpis.unresolvedHaccpAlerts}
-          </strong>
-        </div>
-        <div style={{ padding: '12px', border: '1px solid #e2e2e2' }}>
-          <div>صافي حركة الخزينة</div>
-          <strong>{kpis.netTreasuryFlow}</strong>
-        </div>
-        <div style={{ padding: '12px', border: '1px solid #e2e2e2' }}>
-          <div>صلاحية حذف صنف من الشيك</div>
-          <strong>{isBranchManagerOrAbove(currentUser) ? 'متاحة' : 'مقيدة'}</strong>
-        </div>
-      </section>
-
-      <section style={{ border: '1px solid #e2e2e2', padding: '14px' }}>
-        <h2 style={{ marginTop: 0, fontSize: '18px' }}>آخر سجلات المراجعة (Audit Log)</h2>
-        {!dashboard?.recentAuditLogs?.length ? (
-          <p style={{ color: '#666', margin: 0 }}>لا توجد سجلات مراجعة بعد.</p>
-        ) : (
-          <ul style={{ margin: 0, paddingRight: '20px' }}>
-            {dashboard.recentAuditLogs.slice(0, 8).map((log) => (
-              <li key={log.id} style={{ marginBottom: '6px' }}>
-                <strong>{log.action}</strong> — بواسطة {log.actorName || log.actorId || 'نظام'} ({log.entityType})
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </main>
-  )
-}
-import ShiftCloseView from './operations/ShiftCloseView'
-<ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
-import { seedDemoData } from './lib/demoSeed'
-<button
-  type="button"
-  onClick={async () => {
-    await seedDemoData({
-      restaurantId: currentUser?.restaurantId || 'rest_main',
-      branchId: currentUser?.branchId || 'br_1',
-      actor: currentUser,
-    })
-    if (typeof refreshAll === 'function') await refreshAll()
-  }}
-  style={{ padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer' }}
->
-  تعبئة بيانات تجريبية (Demo Seed)
-</button>
+          <strong>{kpis.officerAndCompl
