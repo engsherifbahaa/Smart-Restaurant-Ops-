@@ -1,4 +1,6 @@
 import React, { useState } from 'react'
+import AdminV2View from './admin/AdminV2View'
+
 
 const MODULES = [
   { id: 'dashboard', ico: '⌂', label: 'لوحة التحكم' },
