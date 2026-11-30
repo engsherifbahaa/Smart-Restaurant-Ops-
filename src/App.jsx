@@ -323,3 +323,5 @@ export default function App() {
     </main>
   )
 }
+import ShiftCloseView from './operations/ShiftCloseView'
+<ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
