@@ -1,236 +1,37 @@
-import { Router } from 'express'
-import { pool } from '../db.js'
-import { requireAuth, authorizeBranchAccess } from '../middleware/authAndScope.js'
-
-const router = Router()
-
-const ALLOWED_ITEM_STATUSES = new Set(['new', 'accepted', 'in_progress', 'ready', 'served', 'cancelled'])
-
-router.get('/', requireAuth, authorizeBranchAccess('branchId'), async (req, res) => {
+const router = require('express').Router();
+const { pool } = require('../db');
+const { authenticate, requirePermission } = require('../middleware/auth');
+router.use(authenticate);
+router.get('/', async (req, res, next) => {
   try {
-    const branchId = req.activeBranchId
-    const ordersRes = await pool.query(
-      `SELECT o.*, dt.table_code
-       FROM orders o
-       LEFT JOIN dining_tables dt ON dt.id = o.table_id
-       WHERE o.branch_id = $1
-       ORDER BY o.created_at DESC
-       LIMIT 100`,
-      [branchId]
-    )
-
-    const orderIds = ordersRes.rows.map((o) => o.id)
-    let itemsByOrder = {}
-
-    if (orderIds.length) {
-      const itemsRes = await pool.query(
-        `SELECT oi.*, s.name AS station_name, s.station_type
-         FROM order_items oi
-         LEFT JOIN stations s ON s.id = oi.station_id
-         WHERE oi.order_id = ANY($1::uuid[])
-         ORDER BY oi.created_at ASC`,
-        [orderIds]
-      )
-
-      itemsByOrder = itemsRes.rows.reduce((acc, row) => {
-        acc[row.order_id] = acc[row.order_id] || []
-        acc[row.order_id].push(row)
-        return acc
-      }, {})
-    }
-
-    const orders = ordersRes.rows.map((o) => ({
-      ...o,
-      items: itemsByOrder[o.id] || [],
-    }))
-
-    return res.json({ orders })
-  } catch (err) {
-    console.error('Fetch orders error:', err)
-    return res.status(500).json({ error: 'تعذر جلب الطلبات' })
-  }
-})
-
-router.post('/', requireAuth, authorizeBranchAccess('branch_id'), async (req, res) => {
-  const client = await pool.connect()
+    const branchId = req.query.branch_id;
+    if (!branchId) return res.status(400).json({ error: 'branch_id required' });
+    const access = await pool.query('SELECT 1 FROM user_branch_roles WHERE user_id=$1 AND branch_id=$2', [req.auth.userId, branchId]);
+    if (!access.rowCount) return res.status(403).json({ error: 'Branch access denied' });
+    const result = await pool.query('SELECT id,order_number,status,order_type,total,created_at FROM orders WHERE restaurant_id=$1 AND branch_id=$2 ORDER BY created_at DESC LIMIT 100', [req.auth.restaurantId, branchId]);
+    res.json({ orders: result.rows });
+  } catch (err) { next(err); }
+});
+router.post('/', requirePermission('orders.create'), async (req, res, next) => {
+  const client = await pool.connect();
   try {
-    const branchId = req.activeBranchId
-    const {
-      order_type = 'dine_in',
-      table_id = null,
-      customer_name = null,
-      customer_phone = null,
-      notes = null,
-      items = [],
-    } = req.body || {}
-
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ error: 'يجب إضافة صنف واحد على الأقل للطلب' })
+    const { order_type, items } = req.body || {};
+    if (!['dine_in','takeaway','delivery'].includes(order_type) || !Array.isArray(items) || !items.length)
+      return res.status(400).json({ error: 'Valid order_type and non-empty items required' });
+    await client.query('BEGIN');
+    let total=0; const normalized=[];
+    for (const item of items) {
+      const qty=Number(item.quantity), price=Number(item.unit_price);
+      if (!item.menu_item_id || !Number.isFinite(qty) || qty<=0 || !Number.isFinite(price) || price<0) throw Object.assign(new Error('Invalid order item'),{status:400});
+      const valid=await client.query('SELECT id FROM menu_items WHERE id=$1 AND restaurant_id=$2 AND is_active=true', [item.menu_item_id, req.auth.restaurantId]);
+      if (!valid.rowCount) throw Object.assign(new Error('Menu item not found'),{status:400});
+      total+=qty*price; normalized.push({id:item.menu_item_id,qty,price,note:item.note||null});
     }
-
-    await client.query('BEGIN')
-
-    const subtotal = items.reduce(
-      (sum, it) => sum + Number(it.qty || 1) * Number(it.unit_price || 0),
-      0
-    )
-
-    const orderInsert = await client.query(
-      `INSERT INTO orders (
-         branch_id, order_type, table_id, created_by,
-         customer_name, customer_phone, notes, status,
-         subtotal, total
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent', $8, $8)
-       RETURNING *`,
-      [
-        branchId,
-        order_type,
-        table_id || null,
-        req.user.id,
-        customer_name,
-        customer_phone,
-        notes,
-        subtotal.toFixed(2),
-      ]
-    )
-
-    const order = orderInsert.rows[0]
-    const now = new Date()
-    const insertedItems = []
-
-    for (const it of items) {
-      const qty = Number(it.qty || 1)
-      const unitPrice = Number(it.unit_price || 0)
-      if (qty <= 0 || unitPrice < 0 || !it.item_name_snapshot?.trim()) {
-        throw new Error('بيانات صنف غير صالحة داخل الطلب')
-      }
-
-      const itemRes = await client.query(
-        `INSERT INTO order_items (
-           order_id, menu_item_id, station_id, item_name_snapshot,
-           qty, unit_price, modifiers, notes, status, sent_at
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 'new', $9)
-         RETURNING *`,
-        [
-          order.id,
-          it.menu_item_id || null,
-          it.station_id || null,
-          it.item_name_snapshot.trim(),
-          qty,
-          unitPrice.toFixed(2),
-          JSON.stringify(Array.isArray(it.modifiers) ? it.modifiers : []),
-          it.notes || null,
-          now,
-        ]
-      )
-
-      const createdItem = itemRes.rows[0]
-      insertedItems.push(createdItem)
-
-      await client.query(
-        `INSERT INTO order_events (order_id, order_item_id, actor_id, event_type, new_value, note)
-         VALUES ($1, $2, $3, 'sent_to_station', $4::jsonb, 'إرسال الصنف للمحطة')`,
-        [
-          order.id,
-          createdItem.id,
-          req.user.id,
-          JSON.stringify({ status: createdItem.status, station_id: createdItem.station_id }),
-        ]
-      )
-    }
-
-    await client.query('COMMIT')
-
-    return res.status(201).json({
-      order: {
-        ...order,
-        items: insertedItems,
-      },
-    })
-  } catch (err) {
-    await client.query('ROLLBACK')
-    console.error('Create order error:', err)
-    return res.status(400).json({ error: err?.message || 'تعذر إنشاء الطلب' })
-  } finally {
-    client.release()
-  }
-})
-
-router.patch('/items/:itemId/status', requireAuth, async (req, res) => {
-  const client = await pool.connect()
-  try {
-    const { itemId } = req.params
-    const { status, reason = null } = req.body || {}
-
-    if (!ALLOWED_ITEM_STATUSES.has(status)) {
-      return res.status(400).json({ error: 'حالة الصنف غير صالحة' })
-    }
-
-    await client.query('BEGIN')
-
-    const existingRes = await client.query(
-      `SELECT oi.*, o.branch_id
-       FROM order_items oi
-       JOIN orders o ON o.id = oi.order_id
-       WHERE oi.id = $1`,
-      [itemId]
-    )
-
-    if (!existingRes.rows.length) {
-      await client.query('ROLLBACK')
-      return res.status(404).json({ error: 'الصنف غير موجود' })
-    }
-
-    const current = existingRes.rows[0]
-    if (!req.user.isPlatformAdmin && !req.user.allowedBranchIds.includes(current.branch_id)) {
-      await client.query('ROLLBACK')
-      return res.status(403).json({ error: 'غير مصرح بتعديل طلبات هذا الفرع' })
-    }
-
-    const now = new Date()
-    const startedAt = status === 'in_progress' && !current.started_at ? now : current.started_at
-    const readyAt = status === 'ready' ? now : current.ready_at
-    const servedAt = status === 'served' ? now : current.served_at
-    const cancelledAt = status === 'cancelled' ? now : current.cancelled_at
-
-    const updatedRes = await client.query(
-      `UPDATE order_items
-       SET status = $1,
-           started_at = $2,
-           ready_at = $3,
-           served_at = $4,
-           cancelled_at = $5
-       WHERE id = $6
-       RETURNING *`,
-      [status, startedAt, readyAt, servedAt, cancelledAt, itemId]
-    )
-
-    await client.query(
-      `INSERT INTO order_events (order_id, order_item_id, actor_id, event_type, old_value, new_value, note)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)`,
-      [
-        current.order_id,
-        current.id,
-        req.user.id,
-        status === 'cancelled' ? 'item_cancelled' : 'item_status_changed',
-        JSON.stringify({ status: current.status }),
-        JSON.stringify({ status }),
-        reason,
-      ]
-    )
-
-    await client.query('COMMIT')
-    return res.json({ item: updatedRes.rows[0] })
-  } catch (err) {
-    await client.query('ROLLBACK')
-    console.error('Update order item status error:', err)
-    return res.status(500).json({ error: 'تعذر تحديث حالة الصنف' })
-  } finally {
-    client.release()
-  }
-})
-
-export default router
-        
+    const order=await client.query(`INSERT INTO orders(restaurant_id,branch_id,order_type,status,total)
+      VALUES($1,$2,$3,'open',$4) RETURNING id,order_number,status,total,created_at`, [req.auth.restaurantId,req.branchId,order_type,total]);
+    for(const it of normalized) await client.query('INSERT INTO order_items(order_id,menu_item_id,quantity,unit_price,note) VALUES($1,$2,$3,$4,$5)', [order.rows[0].id,it.id,it.qty,it.price,it.note]);
+    await client.query('COMMIT'); res.status(201).json({ order: order.rows[0] });
+  } catch(err) { await client.query('ROLLBACK'); next(err); }
+  finally { client.release(); }
+});
+module.exports = router;

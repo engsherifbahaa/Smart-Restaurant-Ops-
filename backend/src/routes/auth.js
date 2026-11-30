@@ -1,64 +1,21 @@
-import { Router } from 'express'
-import bcrypt from 'bcryptjs'
-import jwt from 'jsonwebtoken'
-import { pool } from '../db.js'
-import { requireAuth } from '../middleware/authAndScope.js'
+const router = require('express').Router();
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { pool } = require('../db');
 
-const router = Router()
-
-router.post('/login', async (req, res) => {
+router.post('/login', async (req, res, next) => {
   try {
-    const { email, password } = req.body || {}
-    if (!email || !password) {
-      return res.status(400).json({ error: 'البريد الإلكتروني وكلمة المرور مطلوبان' })
-    }
-
-    const result = await pool.query(
-      `SELECT id, email, display_name, password_hash, active
-       FROM app_users
-       WHERE LOWER(email) = LOWER($1)`,
-      [String(email).trim()]
-    )
-
-    const user = result.rows[0]
-    if (!user || !user.active || !user.password_hash) {
-      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' })
-    }
-
-    const validPassword = await bcrypt.compare(String(password), user.password_hash)
-    if (!validPassword) {
-      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' })
-    }
-
-    const token = jwt.sign(
-      { userId: user.id, email: user.email },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
-    )
-
-    return res.json({
-      token,
-      user: {
-        id: user.id,
-        email: user.email,
-        displayName: user.display_name,
-      },
-    })
-  } catch (err) {
-    console.error('Login error:', err)
-    return res.status(500).json({ error: 'خطأ في الخادم أثناء تسجيل الدخول' })
-  }
-})
-
-router.get('/me', requireAuth, (req, res) => {
-  return res.json({
-    id: req.user.id,
-    email: req.user.email,
-    displayName: req.user.display_name,
-    isPlatformAdmin: req.user.isPlatformAdmin,
-    assignments: req.user.assignments,
-    permissions: [...req.user.permissions],
-  })
-})
-
-export default router
+    const { restaurant_slug, email, password } = req.body || {};
+    if (![restaurant_slug, email, password].every(v => typeof v === 'string' && v.trim()))
+      return res.status(400).json({ error: 'restaurant_slug, email and password are required' });
+    const q = await pool.query(`SELECT u.id, u.email, u.password_hash, u.restaurant_id, r.slug, r.name
+      FROM app_users u JOIN restaurants r ON r.id=u.restaurant_id
+      WHERE r.slug=$1 AND lower(u.email)=lower($2) AND u.is_active=true AND r.is_active=true LIMIT 1`, [restaurant_slug, email]);
+    const user = q.rows[0];
+    if (!user || !(await bcrypt.compare(password, user.password_hash)))
+      return res.status(401).json({ error: 'Invalid credentials' });
+    const token = jwt.sign({ userId: user.id, restaurantId: user.restaurant_id }, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || '8h' });
+    res.json({ token, user: { id: user.id, email: user.email }, restaurant: { id: user.restaurant_id, name: user.name, slug: user.slug } });
+  } catch (err) { next(err); }
+});
+module.exports = router;
