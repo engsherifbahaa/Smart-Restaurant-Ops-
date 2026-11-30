@@ -1,6 +1,25 @@
-// Smart Restaurant Ops — قوائم مراجعة وتدقيق ونظام الهاسب (HACCP) الشاملة
+// Smart Restaurant Ops — قوائم مراجعة وتدقيق ونظام الهاسب (HACCP) بتنسيق احترافي
 import React, { useMemo, useState } from 'react'
 import { qualityPrintExcelEngine } from './qualityPrintExcelEngine'
+
+const THEME = {
+  cardBg: '#ffffff',
+  subtleBg: '#f8fafc',
+  border: '#e2e8f0',
+  text: '#0f172a',
+  muted: '#475569',
+  primary: '#0f172a',
+  primaryText: '#ffffff',
+  accent: '#15803d',
+  accentBg: '#f0fdf4',
+  accentBorder: '#86efac',
+  warningBg: '#fffbeb',
+  warningBorder: '#fcd34d',
+  warningText: '#92400e',
+  dangerBg: '#fef2f2',
+  dangerBorder: '#fca5a5',
+  dangerText: '#991b1b',
+}
 
 const HACCP_SECTIONS = [
   {
@@ -187,6 +206,11 @@ export default function HaccpChecklistView({ currentUser, onChecklistLogged }) {
     [selectedSectionId]
   )
 
+  const completedCount = useMemo(
+    () => currentSection.items.filter((_, idx) => checkedMap[`${currentSection.id}__${idx}`]).length,
+    [currentSection, checkedMap]
+  )
+
   const toggleItem = (sectionId, idx) => {
     const key = `${sectionId}__${idx}`
     setCheckedMap((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -197,10 +221,6 @@ export default function HaccpChecklistView({ currentUser, onChecklistLogged }) {
     setStatusMsg('')
     setErrorMsg('')
     try {
-      const completedCount = currentSection.items.filter(
-        (_, idx) => checkedMap[`${currentSection.id}__${idx}`]
-      ).length
-
       if (typeof qualityPrintExcelEngine.recordHaccpReading === 'function') {
         await qualityPrintExcelEngine.recordHaccpReading({
           restaurantId: currentUser?.restaurantId || 'rest_main',
@@ -218,191 +238,4 @@ export default function HaccpChecklistView({ currentUser, onChecklistLogged }) {
       setStatusMsg(
         `تم توثيق مراجعة (${currentSection.title}) بعدد ${completedCount} من ${currentSection.items.length} بنود.`
       )
-      if (onChecklistLogged) await onChecklistLogged()
-    } catch (err) {
-      setErrorMsg(err?.message || 'تعذر تسجيل مراجعة القائمة')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <section
-      style={{
-        border: '1px solid #ddd',
-        borderRadius: '8px',
-        padding: '16px',
-        background: '#fff',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '10px',
-          marginBottom: '12px',
-        }}
-      >
-        <div>
-          <h2 style={{ margin: 0, fontSize: '18px' }}>قوائم المراجعة والتدقيق ونظام الهاسب (HACCP)</h2>
-          <div style={{ color: '#555', fontSize: '13px' }}>
-            7 مبادئ للهاسب — نقاط التحكم الحرجة (CCPs) — فحص الأقسام والرقابة والتشغيل
-          </div>
-        </div>
-
-        <select
-          aria-label="اختيار قائمة المتابعة أو القسم"
-          value={selectedSectionId}
-          onChange={(e) => {
-            setSelectedSectionId(e.target.value)
-            setStatusMsg('')
-            setErrorMsg('')
-          }}
-          style={{
-            padding: '8px 12px',
-            borderRadius: '6px',
-            border: '1px solid #bbb',
-            minWidth: '280px',
-            background: '#fafafa',
-          }}
-        >
-          {HACCP_SECTIONS.map((sec) => (
-            <option key={sec.id} value={sec.id}>
-              {sec.title}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* أزرار تنقل سريعة بين الأقسام */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '14px' }}>
-        {HACCP_SECTIONS.map((sec) => {
-          const active = sec.id === currentSection.id
-          return (
-            <button
-              key={sec.id}
-              type="button"
-              onClick={() => {
-                setSelectedSectionId(sec.id)
-                setStatusMsg('')
-                setErrorMsg('')
-              }}
-              style={{
-                padding: '6px 10px',
-                borderRadius: '6px',
-                border: active ? '1px solid #111' : '1px solid #ddd',
-                background: active ? '#111' : '#f7f7f7',
-                color: active ? '#fff' : '#222',
-                fontSize: '12px',
-                cursor: 'pointer',
-              }}
-            >
-              {sec.title.split('(')[0].trim()}
-            </button>
-          )
-        })}
-      </div>
-
-      {statusMsg && (
-        <div
-          style={{
-            padding: '10px 12px',
-            marginBottom: '10px',
-            background: '#eefaf0',
-            border: '1px solid #9fd4ab',
-            borderRadius: '6px',
-          }}
-        >
-          {statusMsg}
-        </div>
-      )}
-      {errorMsg && (
-        <div
-          style={{
-            padding: '10px 12px',
-            marginBottom: '10px',
-            background: '#fff1f0',
-            border: '1px solid #f5a39c',
-            borderRadius: '6px',
-          }}
-        >
-          {errorMsg}
-        </div>
-      )}
-
-      {/* نقاط التحكم الحرجة CCPs */}
-      {currentSection.ccps?.length > 0 && (
-        <div
-          style={{
-            padding: '12px',
-            marginBottom: '14px',
-            background: '#fff9eb',
-            border: '1px solid #f0d080',
-            borderRadius: '6px',
-          }}
-        >
-          <strong style={{ display: 'block', marginBottom: '6px' }}>
-            نقاط التحكم الحرجة والرقابة (CCPs & Audits):
-          </strong>
-          <ul style={{ margin: 0, paddingRight: '18px' }}>
-            {currentSection.ccps.map((ccp, i) => (
-              <li key={i} style={{ marginBottom: '4px', fontSize: '14px' }}>
-                {ccp}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* بنود قائمة المراجعة */}
-      <div style={{ display: 'grid', gap: '8px', marginBottom: '14px' }}>
-        {currentSection.items.map((item, idx) => {
-          const key = `${currentSection.id}__${idx}`
-          const checked = Boolean(checkedMap[key])
-          return (
-            <label
-              key={key}
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '8px',
-                padding: '10px 12px',
-                border: '1px solid #e6e6e6',
-                borderRadius: '6px',
-                background: checked ? '#f6fff8' : '#fafafa',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => toggleItem(currentSection.id, idx)}
-                style={{ marginTop: '4px' }}
-              />
-              <span style={{ fontSize: '14px' }}>{item}</span>
-            </label>
-          )
-        })}
-      </div>
-
-      <button
-        type="button"
-        disabled={busy}
-        onClick={handleLogSectionAudit}
-        style={{
-          padding: '9px 16px',
-          background: '#1b5e20',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '6px',
-          fontWeight: 'bold',
-          cursor: 'pointer',
-        }}
-      >
-        اعتماد وتسجيل مراجعة القائمة
-      </button>
-    </section>
-  )
-          }
+      if
