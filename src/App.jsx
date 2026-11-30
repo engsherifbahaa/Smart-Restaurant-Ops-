@@ -364,3 +364,5 @@ export default function App() {
     </main>
   )
 }
+import PosFloorView from './pos/PosFloorView'
+
