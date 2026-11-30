@@ -325,3 +325,18 @@ export default function App() {
 }
 import ShiftCloseView from './operations/ShiftCloseView'
 <ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
+import { seedDemoData } from './lib/demoSeed'
+<button
+  type="button"
+  onClick={async () => {
+    await seedDemoData({
+      restaurantId: currentUser?.restaurantId || 'rest_main',
+      branchId: currentUser?.branchId || 'br_1',
+      actor: currentUser,
+    })
+    if (typeof refreshAll === 'function') await refreshAll()
+  }}
+  style={{ padding: '8px 14px', fontWeight: 'bold', cursor: 'pointer' }}
+>
+  تعبئة بيانات تجريبية (Demo Seed)
+</button>
