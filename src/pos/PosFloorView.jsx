@@ -1,21 +1,22 @@
-// Smart Restaurant Ops — واجهة إدارة الصالة والشيكات للكابتن
-import React, { useState, useEffect } from 'react'
+// Smart Restaurant Ops — واجهة إدارة الصالة والشيكات للكابتن (نقل أصناف وتقسيم بالأسماء)
+import React, { useCallback, useEffect, useState } from 'react'
 import { posEngine } from './posEngine'
 import { inventoryEngine } from '../inventory/inventoryEngine'
 import { isBranchManagerOrAbove } from '../auth/rbacEngine'
 
 export default function PosFloorView({ currentUser, onCheckUpdated }) {
   const [tables, setTables] = useState([])
+  const [activeChecks, setActiveChecks] = useState([])
   const [activeTable, setActiveTable] = useState(null)
   const [activeCheck, setActiveCheck] = useState(null)
-  const [selectedItems, setSelectedItems] = useState([])
+  const [selectedLineItemId, setSelectedLineItemId] = useState('')
+  const [targetCheckId, setTargetCheckId] = useState('')
   const [targetTableId, setTargetTableId] = useState('')
-  const [splitCount, setSplitCount] = useState(2)
+  const [guestNamesText, setGuestNamesText] = useState('ضيف 1, ضيف 2')
   const [checkType, setCheckType] = useState('standard')
   const [statusMsg, setStatusMsg] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
 
-  // قائمة أصناف تجريبية للإضافة السريعة
   const sampleMenu = [
     { id: 'prd_ribeye', name: 'ريب آي ستيك', price: 480 },
     { id: 'prd_pizza', name: 'بيتزا مارغريتا', price: 210 },
@@ -26,23 +27,28 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
   const restaurantId = currentUser?.restaurantId || 'rest_main'
   const branchId = currentUser?.branchId || 'br_1'
 
-  const loadFloorData = async () => {
+  const loadFloorData = useCallback(async () => {
     try {
       const activeTables = await posEngine.getActiveTables(restaurantId, branchId)
-      setTables(activeTables)
-    } catch (err) {
+      setTables(activeTables || [])
+      if (typeof posEngine.getOpenChecks === 'function') {
+        const open = await posEngine.getOpenChecks(restaurantId, branchId)
+        setActiveChecks(open || [])
+      }
+    } catch {
       setErrorMsg('حدث خطأ أثناء تحميل بيانات الصالة')
     }
-  }
+  }, [restaurantId, branchId])
 
   useEffect(() => {
     loadFloorData()
-  }, [restaurantId, branchId])
+  }, [loadFloorData])
 
   const handleSelectTable = async (table) => {
     setActiveTable(table)
     setErrorMsg('')
     setStatusMsg('')
+    setSelectedLineItemId('')
     if (table.activeCheckId) {
       const check = await posEngine.getCheckById(table.activeCheckId)
       setActiveCheck(check)
@@ -111,6 +117,38 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
     }
   }
 
+  const handleTransferItemToCheck = async () => {
+    if (!activeCheck || !selectedLineItemId || !targetCheckId) return
+    try {
+      if (typeof posEngine.transferItemBetweenChecks === 'function') {
+        await posEngine.transferItemBetweenChecks({
+          fromCheckId: activeCheck.id,
+          toCheckId: targetCheckId,
+          lineItemId: selectedLineItemId,
+          actor: currentUser,
+        })
+      } else if (typeof posEngine.moveItemToCheck === 'function') {
+        await posEngine.moveItemToCheck({
+          sourceCheckId: activeCheck.id,
+          destinationCheckId: targetCheckId,
+          lineItemId: selectedLineItemId,
+          actor: currentUser,
+        })
+      } else {
+        throw new Error('دالة نقل الصنف بين الشيكات غير مفعلة في posEngine')
+      }
+
+      const refreshed = await posEngine.getCheckById(activeCheck.id)
+      setActiveCheck(refreshed)
+      setSelectedLineItemId('')
+      await loadFloorData()
+      setStatusMsg('تم نقل الصنف إلى الشيك المحدد بنجاح')
+      if (onCheckUpdated) onCheckUpdated()
+    } catch (err) {
+      setErrorMsg(err.message || 'تعذر نقل الصنف بين الشيكات')
+    }
+  }
+
   const handleMoveTable = async () => {
     if (!activeCheck || !targetTableId) return
     try {
@@ -120,7 +158,7 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
         toTableId: targetTableId,
         actor: currentUser,
       })
-      setStatusMsg(`تم نقل الشيك بنجاح إلى الطاولة الجديدة`)
+      setStatusMsg('تم نقل الشيك بنجاح إلى الطاولة الجديدة')
       setActiveCheck(null)
       setActiveTable(null)
       await loadFloorData()
@@ -130,26 +168,44 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
     }
   }
 
-  const handleSplitCheck = async () => {
+  const handleSplitByGuests = async () => {
     if (!activeCheck) return
+    const guestNames = guestNamesText
+      .split(/[,،\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+    if (guestNames.length < 2) {
+      setErrorMsg('أدخل اسمين على الأقل مفصولين بفاصلة لتقسيم الشيك بالأسماء')
+      return
+    }
+
     try {
-      await posEngine.splitCheck({
-        checkId: activeCheck.id,
-        partsCount: Number(splitCount),
-        actor: currentUser,
-      })
-      setStatusMsg(`تم تقسيم الشيك إلى ${splitCount} شيكات فرعية`)
+      if (typeof posEngine.splitCheckByGuests === 'function') {
+        await posEngine.splitCheckByGuests({
+          checkId: activeCheck.id,
+          guestNames,
+          actor: currentUser,
+        })
+      } else {
+        await posEngine.splitCheck({
+          checkId: activeCheck.id,
+          partsCount: guestNames.length,
+          guestNames,
+          actor: currentUser,
+        })
+      }
+      setStatusMsg(`تم تقسيم الشيك إلى (${guestNames.join(' - ')})`)
       await loadFloorData()
       if (onCheckUpdated) onCheckUpdated()
     } catch (err) {
-      setErrorMsg(err.message || 'فشل تقسيم الشيك')
+      setErrorMsg(err.message || 'فشل تقسيم الشيك بالأسماء')
     }
   }
 
   const handleCloseAndPay = async () => {
     if (!activeCheck) return
     try {
-      // 1. خصم المكونات من المخزون بناءً على الـ BOM
       await inventoryEngine.deductBomForSoldItems({
         restaurantId,
         branchId,
@@ -158,7 +214,6 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
         actor: currentUser,
       })
 
-      // 2. إغلاق الشيك وتسديده
       await posEngine.closeAndPayCheck({
         checkId: activeCheck.id,
         paymentType: 'cash',
@@ -166,7 +221,9 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
         actor: currentUser,
       })
 
-      setStatusMsg(`تم إغلاق وتسديد الشيك (${checkType === 'officer' ? 'أوفيسر' : checkType === 'complimentary' ? 'ضيافة' : 'نقدي'}) وخصم المكونات من المخزون`)
+      setStatusMsg(
+        `تم إغلاق وتسديد الشيك (${checkType === 'officer' ? 'أوفيسر' : checkType === 'complimentary' ? 'ضيافة' : 'نقدي'}) وخصم المكونات من المخزون`
+      )
       setActiveCheck(null)
       setActiveTable(null)
       await loadFloorData()
@@ -177,8 +234,7 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
   }
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: '16px', padding: '10px' }}>
-      {/* خريطة الصالة والطاولات */}
+    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr', gap: '16px', padding: '10px' }}>
       <section style={{ border: '1px solid #ddd', padding: '14px', borderRadius: '8px', background: '#fafafa' }}>
         <h3 style={{ marginTop: 0 }}>خريطة طاولات الصالة</h3>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: '10px' }}>
@@ -209,7 +265,6 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
         </div>
       </section>
 
-      {/* تفاصيل الشيك النشط والتحكم */}
       <section style={{ border: '1px solid #ddd', padding: '14px', borderRadius: '8px' }}>
         <h3 style={{ marginTop: 0 }}>
           {activeTable ? `تفاصيل ${activeTable.name}` : 'اختر طاولة للبدء'}
@@ -231,7 +286,6 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
               <span>الكابتن: <strong>{activeCheck.captainName}</strong></span>
             </div>
 
-            {/* اختيار نوع الشيك (عادي / أوفيسر / ضيافة) */}
             <div style={{ marginBottom: '12px', background: '#f5f5f5', padding: '8px', borderRadius: '4px' }}>
               <label style={{ marginRight: '8px' }}>نوع الشيك: </label>
               <select value={checkType} onChange={(e) => setCheckType(e.target.value)} style={{ padding: '4px 8px' }}>
@@ -241,10 +295,10 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
               </select>
             </div>
 
-            {/* قائمة الأصناف المضافة */}
             <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '12px' }}>
               <thead>
                 <tr style={{ background: '#eee', textAlign: 'right' }}>
+                  <th style={{ padding: '6px' }}>اختيار</th>
                   <th style={{ padding: '6px' }}>الصنف</th>
                   <th style={{ padding: '6px' }}>العدد</th>
                   <th style={{ padding: '6px' }}>السعر</th>
@@ -252,26 +306,116 @@ export default function PosFloorView({ currentUser, onCheckUpdated }) {
                 </tr>
               </thead>
               <tbody>
-                {activeCheck.items?.map((item, idx) => (
-                  <tr key={item.lineItemId || idx} style={{ borderBottom: '1px solid #eee' }}>
-                    <td style={{ padding: '6px' }}>{item.name}</td>
-                    <td style={{ padding: '6px' }}>{item.qty}</td>
-                    <td style={{ padding: '6px' }}>{item.price * item.qty} ج.م</td>
-                    <td style={{ padding: '6px' }}>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveItem(item.lineItemId)}
-                        style={{ background: '#ff4d4f', color: '#fff', border: 'none', borderRadius: '3px', cursor: 'pointer' }}
-                      >
-                        ✕
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {activeCheck.items?.map((item, idx) => {
+                  const rowId = item.lineItemId || `${item.productId}_${idx}`
+                  return (
+                    <tr key={rowId} style={{ borderBottom: '1px solid #eee' }}>
+                      <td style={{ padding: '6px' }}>
+                        <input
+                          type="radio"
+                          name="selectedLineItem"
+                          checked={selectedLineItemId === rowId}
+                          onChange={() => setSelectedLineItemId(rowId)}
+                        />
+                      </td>
+                      <td style={{ padding: '6px' }}>{item.name}</td>
+                      <td style={{ padding: '6px' }}>{item.qty}</td>
+                      <td style={{ padding: '6px' }}>{item.price * item.qty} ج.م</td>
+                      <td style={{ padding: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItem(item.lineItemId)}
+                          style={{ background: '#ff4d4f', color: '#fff', border: 'none', borderRadius: '3px', cursor: 'pointer' }}
+                        >
+                          ✕
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
 
             <div style={{ fontSize: '16px', fontWeight: 'bold', marginBottom: '12px' }}>
+              الإجمالي: {activeCheck.items?.reduce((sum, i) => sum + i.price * i.qty, 0) || 0} ج.م
+            </div>
+
+            <div style={{ borderTop: '1px solid #eee', paddingTop: '10px', marginBottom: '12px' }}>
+              <div><strong>إضافة صنف سريع:</strong></div>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                {sampleMenu.map((m) => (
+                  <button key={m.id} type="button" onClick={() => handleAddItem(m)} style={{ padding: '6px 10px' }}>
+                    + {m.name} ({m.price}ج)
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* نقل صنف محدد إلى شيك آخر نشط */}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
+              <select
+                value={targetCheckId}
+                onChange={(e) => setTargetCheckId(e.target.value)}
+                style={{ padding: '6px' }}
+              >
+                <option value="">اختر شيكًا لنقل الصنف المحدد إليه...</option>
+                {activeChecks
+                  .filter((c) => c.id !== activeCheck.id)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label || c.id} ({c.tableName || c.tableId})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleTransferItemToCheck}
+                disabled={!selectedLineItemId || !targetCheckId}
+              >
+                نقل الصنف لشيك آخر
+              </button>
+            </div>
+
+            {/* نقل الطاولة بالكامل وتقسيم الشيك بالأسماء */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid #eee', paddingTop: '10px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <select value={targetTableId} onChange={(e) => setTargetTableId(e.target.value)} style={{ padding: '6px' }}>
+                  <option value="">اختر طاولة لنقل الشيك...</option>
+                  {tables.filter((t) => t.id !== activeTable.id && !t.activeCheckId).map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+                <button type="button" onClick={handleMoveTable} disabled={!targetTableId}>
+                  نقل الشيك لطاولة أخرى
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={guestNamesText}
+                  onChange={(e) => setGuestNamesText(e.target.value)}
+                  placeholder="أسماء الضيوف (مثال: ضيف 1, ضيف 2)"
+                  style={{ flex: '1 1 200px', padding: '6px 8px' }}
+                />
+                <button type="button" onClick={handleSplitByGuests}>تقسيم الشيك بالأسماء</button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCloseAndPay}
+                style={{ padding: '10px', background: '#2e7d32', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 'bold', marginTop: '6px', cursor: 'pointer' }}
+              >
+                إغلاق الشيك وتسديد الفاتورة + خصم المخزون
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+: 'bold', marginBottom: '12px' }}>
               الإجمالي: {activeCheck.items?.reduce((sum, i) => sum + i.price * i.qty, 0) || 0} ج.م
             </div>
 
