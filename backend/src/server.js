@@ -1,29 +1,26 @@
-import express from 'express'
-import dotenv from 'dotenv'
-import { pool } from './db.js'
-import authRoutes from './routes/auth.js'
-import orgRoutes from './routes/org.js'
-import ordersRoutes from './routes/orders.js'
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const authRoutes = require('./routes/auth');
+const branchRoutes = require('./routes/branches');
+const orderRoutes = require('./routes/orders');
+const { pool } = require('./db');
 
-dotenv.config()
-
-const app = express()
-app.use(express.json())
-
-app.get('/health', async (_req, res) => {
-  try {
-    await pool.query('SELECT 1')
-    return res.json({ ok: true, service: 'restaurant-erp-v7-api' })
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: 'Database connection failed' })
-  }
-})
-
-app.use('/api/auth', authRoutes)
-app.use('/api/org', orgRoutes)
-app.use('/api/orders', ordersRoutes)
-
-const port = Number(process.env.PORT || 4000)
-app.listen(port, () => {
-  console.log(`Restaurant ERP V7 API running on port ${port}`)
-})
+const app = express();
+app.use(cors({ origin: process.env.CORS_ORIGIN || '*'}));
+app.use(express.json({ limit: '1mb' }));
+app.get('/api/health', async (_req, res) => {
+  try { await pool.query('SELECT 1'); res.json({ status: 'ok', database: 'connected' }); }
+  catch (_e) { res.status(503).json({ status: 'degraded', database: 'unavailable' }); }
+});
+app.use('/api/auth', authRoutes);
+app.use('/api/branches', branchRoutes);
+app.use('/api/orders', orderRoutes);
+app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(err.status || 500).json({ error: err.status ? err.message : 'Internal server error' });
+});
+const port = Number(process.env.PORT || 3000);
+if (require.main === module) app.listen(port, () => console.log(`ERP API listening on ${port}`));
+module.exports = app;
