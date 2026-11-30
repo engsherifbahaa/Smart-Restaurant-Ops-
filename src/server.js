@@ -8,8 +8,6 @@ const menuRoutes = require('./routes/menu');
 const { pool } = require('./db');
 const kdsRoutes = require('./routes/kds');
 app.use('/api/kds', kdsRoutes);
-const kdsRoutes = require('./routes/kds');
-app.use('/api/kds', kdsRoutes);
 
 
 const app = express();
