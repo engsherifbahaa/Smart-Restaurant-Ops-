@@ -1,4 +1,4 @@
-// Smart Restaurant Ops — الواجهة التشغيلية الرئيسية بالتبويبات وقوائم المتابعة
+// Smart Restaurant Ops — الواجهة التشغيلية الرئيسية بالتنسيق الموحد والتبويبات
 import React, { useCallback, useEffect, useState } from 'react'
 import { hybridStore } from './cloud/hybridStore'
 import {
@@ -63,6 +63,23 @@ const PRESET_USERS = [
     roles: [RESTAURANT_ROLES.CAPTAIN],
   },
 ]
+
+const THEME = {
+  pageBg: '#f4f6f9',
+  cardBg: '#ffffff',
+  subtleBg: '#f8fafc',
+  border: '#e2e8f0',
+  text: '#0f172a',
+  muted: '#475569',
+  primary: '#0f172a',
+  primaryText: '#ffffff',
+  accent: '#15803d',
+  accentBg: '#f0fdf4',
+  accentBorder: '#86efac',
+  dangerBg: '#fef2f2',
+  dangerBorder: '#fca5a5',
+  dangerText: '#991b1b',
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('pos_order')
@@ -181,123 +198,380 @@ export default function App() {
     { id: 'audit', label: 'المؤشرات وسجل المراجعة' },
   ]
 
+  const kpiCards = [
+    { label: 'إجمالي المبيعات', value: kpis.grossSales },
+    { label: 'الشيكات الفعلية', value: kpis.activeChecksCount },
+    { label: 'أوفيسر / ضيافة', value: kpis.officerAndComplimentaryCount },
+    { label: 'تنبيهات المخزون / HACCP', value: `${kpis.unresolvedStockAlerts} / ${kpis.unresolvedHaccpAlerts}` },
+    { label: 'صافي حركة الخزينة', value: kpis.netTreasuryFlow },
+    { label: 'صلاحية حذف صنف من الشيك', value: isBranchManagerOrAbove(currentUser) ? 'متاحة' : 'مقيدة' },
+  ]
+
   return (
-    <main
+    <div
       dir="rtl"
       style={{
-        padding: '20px',
-        maxWidth: '1160px',
-        margin: '0 auto',
-        lineHeight: 1.6,
-        fontFamily: 'system-ui, -apple-system, sans-serif',
+        minHeight: '100vh',
+        background: THEME.pageBg,
+        color: THEME.text,
+        padding: '20px 14px',
+        lineHeight: 1.65,
+        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       }}
     >
-      <header
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '12px',
-          paddingBottom: '14px',
-          borderBottom: '1px solid #ddd',
-        }}
-      >
-        <div>
-          <h1 style={{ margin: 0, fontSize: '24px' }}>Smart Restaurant Ops</h1>
-          <div style={{ color: '#555', fontSize: '14px' }}>
-            المستخدم: <strong>{currentUser.name}</strong> — الفرع: <strong>{currentUser.branchId || 'عام'}</strong>
+      <main style={{ maxWidth: '1200px', margin: '0 auto' }}>
+        {/* الهيدر الرئيسي واختيار الدور والنطاق */}
+        <header
+          style={{
+            background: THEME.cardBg,
+            border: `1px solid ${THEME.border}`,
+            borderRadius: '12px',
+            padding: '16px 20px',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '14px',
+          }}
+        >
+          <div>
+            <h1 style={{ margin: 0, fontSize: '22px', fontWeight: 700 }}>Smart Restaurant Ops</h1>
+            <div style={{ color: THEME.muted, fontSize: '13px', marginTop: '2px' }}>
+              المستخدم: <strong style={{ color: THEME.text }}>{currentUser.name}</strong> — الفرع:{' '}
+              <strong style={{ color: THEME.text }}>{currentUser.branchId || 'عام'}</strong>
+            </div>
           </div>
-        </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-          <select
-            aria-label="اختيار الدور النشط"
-            value={activeUserId}
-            onChange={(e) => setActiveUserId(e.target.value)}
-            style={{ padding: '8px 10px', borderRadius: '6px', border: '1px solid #ccc' }}
-          >
-            {PRESET_USERS.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name}
-              </option>
-            ))}
-          </select>
-
-          <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '14px' }}>
-            <input
-              type="checkbox"
-              checked={allBranchesMode}
-              onChange={(e) => setAllBranchesMode(e.target.checked)}
-            />
-            تجميع كل الفروع
-          </label>
-
-          {isAppManager(currentUser) && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '14px' }}>
-              <input
-                type="checkbox"
-                checked={allRestaurantsMode}
-                onChange={(e) => setAllRestaurantsMode(e.target.checked)}
-              />
-              كل المطاعم
-            </label>
-          )}
-        </div>
-      </header>
-
-      {/* شريط التبويبات الرئيسي */}
-      <nav
-        aria-label="التبويبات التشغيلية"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '8px',
-          margin: '14px 0',
-          paddingBottom: '10px',
-          borderBottom: '1px solid #eee',
-        }}
-      >
-        {navTabs.map((tab) => {
-          const active = activeTab === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+            <select
+              aria-label="اختيار الدور النشط"
+              value={activeUserId}
+              onChange={(e) => setActiveUserId(e.target.value)}
               style={{
-                padding: '9px 14px',
-                borderRadius: '6px',
-                border: active ? '1px solid #111' : '1px solid #ccc',
-                background: active ? '#111' : '#f7f7f7',
-                color: active ? '#fff' : '#222',
-                fontWeight: active ? 'bold' : 'normal',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: `1px solid ${THEME.border}`,
+                background: THEME.subtleBg,
+                color: THEME.text,
+                fontSize: '13px',
                 cursor: 'pointer',
               }}
             >
-              {tab.label}
-            </button>
-          )
-        })}
+              {PRESET_USERS.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={handleSeedDemo}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '13px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                background: THEME.subtleBg,
+                border: `1px solid ${THEME.border}`,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={allBranchesMode}
+                onChange={(e) => setAllBranchesMode(e.target.checked)}
+              />
+              تجميع كل الفروع
+            </label>
+
+            {isAppManager(currentUser) && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '13px',
+                  padding: '6px 10px',
+                  borderRadius: '8px',
+                  background: THEME.subtleBg,
+                  border: `1px solid ${THEME.border}`,
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={allRestaurantsMode}
+                  onChange={(e) => setAllRestaurantsMode(e.target.checked)}
+                />
+                كل المطاعم
+              </label>
+            )}
+          </div>
+        </header>
+
+        {/* شريط التبويبات والأدوات السريعة */}
+        <nav
+          aria-label="التبويبات التشغيلية"
           style={{
-            padding: '9px 14px',
-            borderRadius: '6px',
-            border: '1px solid #1b5e20',
-            background: '#eefaf0',
-            color: '#1b5e20',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            marginRight: 'auto',
+            background: THEME.cardBg,
+            border: `1px solid ${THEME.border}`,
+            borderRadius: '12px',
+            padding: '10px 14px',
+            marginTop: '12px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '8px',
+            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
           }}
         >
-          تعبئة بيانات تجريبية (Demo Seed)
-        </button>
+          {navTabs.map((tab) => {
+            const active = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '8px',
+                  border: active ? `1px solid ${THEME.primary}` : `1px solid ${THEME.border}`,
+                  background: active ? THEME.primary : THEME.subtleBg,
+                  color: active ? THEME.primaryText : THEME.text,
+                  fontWeight: active ? 600 : 500,
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
 
-        <button
-          type="button"
-          disabled={busy
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginRight: 'auto' }}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSeedDemo}
+              style={{
+                padding: '8px 13px',
+                borderRadius: '8px',
+                border: `1px solid ${THEME.accentBorder}`,
+                background: THEME.accentBg,
+                color: THEME.accent,
+                fontWeight: 600,
+                fontSize: '13px',
+                cursor: busy ? 'not-allowed' : 'pointer',
+              }}
+            >
+              تعبئة بيانات تجريبية (Demo Seed)
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleFlushSync}
+              style={{
+                padding: '8px 13px',
+                borderRadius: '8px',
+                border: `1px solid ${THEME.border}`,
+                background: THEME.cardBg,
+                color: THEME.text,
+                fontSize: '13px',
+                cursor: busy ? 'not-allowed' : 'pointer',
+              }}
+            >
+              مزامنة Outbox ({outboxCount})
+            </button>
+          </div>
+        </nav>
+
+        {/* رسائل الحالة والخطأ */}
+        {statusMessage && (
+          <div
+            style={{
+              padding: '11px 16px',
+              marginTop: '12px',
+              background: THEME.accentBg,
+              border: `1px solid ${THEME.accentBorder}`,
+              color: THEME.accent,
+              borderRadius: '10px',
+              fontSize: '14px',
+              fontWeight: 500,
+            }}
+          >
+            {statusMessage}
+          </div>
+        )}
+
+        {errorMessage && (
+          <div
+            style={{
+              padding: '11px 16px',
+              marginTop: '12px',
+              background: THEME.dangerBg,
+              border: `1px solid ${THEME.dangerBorder}`,
+              color: THEME.dangerText,
+              borderRadius: '10px',
+              fontSize: '14px',
+              fontWeight: 500,
+            }}
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        {/* محتوى التبويب النشط */}
+        <div style={{ marginTop: '14px' }}>
+          {activeTab === 'pos_order' && (
+            <section
+              style={{
+                background: THEME.cardBg,
+                border: `1px solid ${THEME.border}`,
+                borderRadius: '12px',
+                padding: '16px',
+                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+              }}
+            >
+              <PosFloorView currentUser={currentUser} onCheckUpdated={refreshAll} />
+            </section>
+          )}
+
+          {activeTab === 'haccp' && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <HaccpChecklistView currentUser={currentUser} onChecklistLogged={refreshAll} />
+              <div
+                style={{
+                  background: THEME.cardBg,
+                  border: `1px solid ${THEME.border}`,
+                  borderRadius: '12px',
+                  padding: '16px',
+                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                }}
+              >
+                <OpsQualityPrintView currentUser={currentUser} onOpsUpdated={refreshAll} />
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'inventory' && (
+            <section
+              style={{
+                background: THEME.cardBg,
+                border: `1px solid ${THEME.border}`,
+                borderRadius: '12px',
+                padding: '16px',
+                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+              }}
+            >
+              <InventoryBomView currentUser={currentUser} onInventoryUpdated={refreshAll} />
+            </section>
+          )}
+
+          {activeTab === 'shift' && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div
+                style={{
+                  background: THEME.cardBg,
+                  border: `1px solid ${THEME.border}`,
+                  borderRadius: '12px',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSampleTreasury}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    border: `1px solid ${THEME.primary}`,
+                    background: THEME.primary,
+                    color: THEME.primaryText,
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: busy ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  إيداع خزينة (2500)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleSampleHaccp('مراجعة حرارة الوردية', 2.5)}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    border: `1px solid ${THEME.border}`,
+                    background: THEME.subtleBg,
+                    color: THEME.text,
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: busy ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  تسجيل قراءة حرارة سريعة
+                </button>
+              </div>
+
+              <div
+                style={{
+                  background: THEME.cardBg,
+                  border: `1px solid ${THEME.border}`,
+                  borderRadius: '12px',
+                  padding: '16px',
+                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                }}
+              >
+                <ShiftCloseView currentUser={currentUser} onShiftUpdated={refreshAll} />
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'audit' && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                  gap: '12px',
+                }}
+              >
+                {kpiCards.map((card) => (
+                  <div
+                    key={card.label}
+                    style={{
+                      background: THEME.cardBg,
+                      padding: '14px 16px',
+                      border: `1px solid ${THEME.border}`,
+                      borderRadius: '12px',
+                      boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
+                    }}
+                  >
+                    <div style={{ color: THEME.muted, fontSize: '13px' }}>{card.label}</div>
+                    <strong style={{ fontSize: '19px', display: 'block', marginTop: '4px' }}>{card.value}</strong>
+                  </div>
+                ))}
+              </div>
+
+              <div
+                style={{
+                  background: THEME.cardBg,
+                  border: `1px solid ${THEME.border}`,
+                  borderRadius: '12px',
+                  padding: '16px 20px',
+                  boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+                }}
+              >
+                <h2 style={{ marginTop: 0, fontSize: '17px', fontWeight: 700 }}>آخر سجلات المراجعة (Audit Log)</h2>
+                {!dashboard?.recentAuditLogs?.length ? (
+                  <p style={{ color: THEME.muted, margin: 0, fontSize: '14px' }}>لا توجد سجلات مراجعة بعد.</p>
+                ) : (
+                  <ul style={{ margin: 0, paddingRight: '20px', fontSize: '1
