@@ -366,5 +366,7 @@ export default function App() {
 }
 import PosFloorView from './pos/PosFloorView'
 <PosFloorView currentUser={currentUser} onCheckUpdated={refreshAll} />
+import InventoryBomView from './inventory/InventoryBomView'
+<InventoryBomView currentUser={currentUser} onInventoryUpdated={refreshAll} />
 
 
