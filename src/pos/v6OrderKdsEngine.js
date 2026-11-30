@@ -11,6 +11,13 @@ const DEFAULT_MENU = [
   { id: 'm7', name: 'Hookah', price: 200, station: 'Hookah', prepMinutes: 10 },
 ]
 
+function scopeOrDefault(state) {
+  return {
+    restaurantId: state?.scope?.restaurantId || 'rest_main',
+    branchId: state?.scope?.branchId || 'br_1',
+  }
+}
+
 function createEvent({ scope, orderId, orderItemId = null, actor = null, eventType, fromStatus = null, toStatus = null, reason = '', payload = null }) {
   return {
     id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -27,6 +34,17 @@ function createEvent({ scope, orderId, orderItemId = null, actor = null, eventTy
     payload,
     createdAt: new Date().toISOString(),
   }
+}
+
+function deriveOrderStatus(order) {
+  if (!order || order.status === 'closed' || order.status === 'served') {
+    return order?.status || 'sent'
+  }
+  const activeItems = (order.items || []).filter((i) => !i.isCancelled)
+  if (!activeItems.length) return order.status
+  if (activeItems.every((i) => i.status === 'served')) return 'served'
+  if (activeItems.every((i) => i.status === 'ready' || i.status === 'served')) return 'ready'
+  return 'sent'
 }
 
 export const v6OrderKdsEngine = {
@@ -54,8 +72,9 @@ export const v6OrderKdsEngine = {
       throw new Error('أضف صنفًا واحدًا على الأقل قبل إرسال الطلب')
     }
 
-    const orderNumber = state.nextOrderSeq
-    const orderId = `ord_${scopeOrDefault(state).restaurantId}_${scopeOrDefault(state).branchId}_${orderNumber}`
+    const activeScope = scopeOrDefault(state)
+    const orderNumber = Number(state?.nextOrderSeq) || 201
+    const orderId = `ord_${activeScope.restaurantId}_${activeScope.branchId}_${orderNumber}`
     const nowIso = new Date().toISOString()
 
     const items = cart.map((c, idx) => ({
@@ -84,8 +103,8 @@ export const v6OrderKdsEngine = {
     const newOrder = {
       id: orderId,
       orderNumber,
-      restaurantId: state.scope.restaurantId,
-      branchId: state.scope.branchId,
+      restaurantId: activeScope.restaurantId,
+      branchId: activeScope.branchId,
       table,
       orderType,
       captainName,
@@ -97,7 +116,7 @@ export const v6OrderKdsEngine = {
     }
 
     const sentEvent = createEvent({
-      scope: state.scope,
+      scope: activeScope,
       orderId,
       actor,
       eventType: 'sent_to_station',
@@ -107,9 +126,10 @@ export const v6OrderKdsEngine = {
 
     return {
       ...state,
+      scope: activeScope,
       nextOrderSeq: orderNumber + 1,
-      orders: [newOrder, ...state.orders],
-      events: [sentEvent, ...state.events],
+      orders: [newOrder, ...(state?.orders || [])],
+      events: [sentEvent, ...(state?.events || [])],
       createdOrder: newOrder,
     }
   },
@@ -123,11 +143,12 @@ export const v6OrderKdsEngine = {
       throw new Error('حالة الصنف غير صالحة')
     }
 
+    const activeScope = scopeOrDefault(state)
     const nowIso = new Date().toISOString()
     let prevStatus = null
     let changed = false
 
-    const orders = state.orders.map((ord) => {
+    const orders = (state?.orders || []).map((ord) => {
       if (ord.id !== orderId) return ord
       const items = ord.items.map((itm) => {
         if (itm.id !== itemId || itm.isCancelled) return itm
@@ -141,13 +162,14 @@ export const v6OrderKdsEngine = {
           servedAt: nextStatus === 'served' ? nowIso : itm.servedAt,
         }
       })
-      return { ...ord, items }
+      const updatedOrder = { ...ord, items }
+      return { ...updatedOrder, status: deriveOrderStatus(updatedOrder) }
     })
 
     if (!changed) return state
 
     const evt = createEvent({
-      scope: state.scope,
+      scope: activeScope,
       orderId,
       orderItemId: itemId,
       actor,
@@ -159,7 +181,7 @@ export const v6OrderKdsEngine = {
     return {
       ...state,
       orders,
-      events: [evt, ...state.events],
+      events: [evt, ...(state?.events || [])],
     }
   },
 
@@ -167,11 +189,12 @@ export const v6OrderKdsEngine = {
    * إلغاء صنف بعد الإرسال دون مسح أثره من السجل
    */
   cancelOrderItem(state, { orderId, itemId, reason = 'إلغاء بعد الإرسال', actor = null }) {
+    const activeScope = scopeOrDefault(state)
     const nowIso = new Date().toISOString()
     let prevStatus = null
     let cancelled = false
 
-    const orders = state.orders.map((ord) => {
+    const orders = (state?.orders || []).map((ord) => {
       if (ord.id !== orderId) return ord
       const items = ord.items.map((itm) => {
         if (itm.id !== itemId || itm.isCancelled) return itm
@@ -185,13 +208,14 @@ export const v6OrderKdsEngine = {
           cancelledAt: nowIso,
         }
       })
-      return { ...ord, items }
+      const updatedOrder = { ...ord, items }
+      return { ...updatedOrder, status: deriveOrderStatus(updatedOrder) }
     })
 
     if (!cancelled) return state
 
     const evt = createEvent({
-      scope: state.scope,
+      scope: activeScope,
       orderId,
       orderItemId: itemId,
       actor,
@@ -204,16 +228,27 @@ export const v6OrderKdsEngine = {
     return {
       ...state,
       orders,
-      events: [evt, ...state.events],
+      events: [evt, ...(state?.events || [])],
     }
   },
 
   /**
-   * حساب زمن التجهيز بالثواني/الدقائق بين الإرسال والجاهزية
+   * حساب زمن التجهيز بالدقائق بين الإرسال والجاهزية
    */
   getPrepDurationMinutes(item, nowMs = Date.now()) {
     if (!item?.sentAt) return 0
     const startMs = new Date(item.sentAt).getTime()
+    const endMs = item.readyAt ? new Date(item.readyAt).getTime() : nowMs
+    return Math.max(0, Math.round((endMs - startMs) / 60000))
+  },
+
+  /**
+   * حساب زمن التحضير الفعلي من لحظة بدء التجهيز إن وُجدت
+   */
+  getActivePrepMinutes(item, nowMs = Date.now()) {
+    const anchor = item?.startedAt || item?.sentAt
+    if (!anchor) return 0
+    const startMs = new Date(anchor).getTime()
     const endMs = item.readyAt ? new Date(item.readyAt).getTime() : nowMs
     return Math.max(0, Math.round((endMs - startMs) / 60000))
   },
@@ -235,18 +270,19 @@ export const v6OrderKdsEngine = {
   },
 
   closeOrder(state, { orderId, actor = null }) {
-    const target = state.orders.find((o) => o.id === orderId)
+    const activeScope = scopeOrDefault(state)
+    const target = (state?.orders || []).find((o) => o.id === orderId)
     const check = this.canCloseOrder(target)
     if (!check.ok) {
       throw new Error(check.reason)
     }
 
     const nowIso = new Date().toISOString()
-    const orders = state.orders.map((o) =>
+    const orders = (state?.orders || []).map((o) =>
       o.id === orderId ? { ...o, status: 'closed', closedAt: nowIso } : o
     )
     const evt = createEvent({
-      scope: state.scope,
+      scope: activeScope,
       orderId,
       actor,
       eventType: 'closed',
@@ -257,11 +293,7 @@ export const v6OrderKdsEngine = {
     return {
       ...state,
       orders,
-      events: [evt, ...state.events],
+      events: [evt, ...(state?.events || [])],
     }
   },
-}
-
-function scopeOrDefault(state) {
-  return state?.scope || { restaurantId: 'rest_main', branchId: 'br_1' }
 }
