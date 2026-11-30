@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import AdminV2View from './admin/AdminV2View'
+import PosV3View from './pos/PosV3View'
 
 
 const MODULES = [
