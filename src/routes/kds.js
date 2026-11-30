@@ -3,6 +3,8 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db');
 
+const VALID_STATIONS = new Set(['ALL', 'KITCHEN', 'BAR', 'HOOKAH']);
+
 const ALLOWED_TRANSITIONS = {
   PENDING: ['PREPARING'],
   PREPARING: ['READY'],
@@ -10,7 +12,7 @@ const ALLOWED_TRANSITIONS = {
 };
 
 function normalizeStation(station) {
-  if (!station) return null;
+  if (!station) return 'ALL';
   return String(station).trim().toUpperCase();
 }
 
@@ -21,7 +23,7 @@ function normalizeStatus(status) {
 
 /**
  * GET /api/kds/orders
- * Query params: branch_id (required), station (optional: KITCHEN | BAR | HOOKAH), restaurant_id (optional)
+ * Query params: branch_id (required), station (optional: ALL | KITCHEN | BAR | HOOKAH), restaurant_id (optional)
  */
 router.get('/orders', async (req, res, next) => {
   try {
@@ -31,6 +33,12 @@ router.get('/orders', async (req, res, next) => {
 
     if (!branchId || Number.isNaN(branchId)) {
       return res.status(400).json({ error: 'branch_id مطلوب ويجب أن يكون رقمًا صحيحًا' });
+    }
+
+    if (!VALID_STATIONS.has(station)) {
+      return res.status(400).json({
+        error: 'station غير صالح؛ القيم المسموحة هي ALL أو KITCHEN أو BAR أو HOOKAH'
+      });
     }
 
     const params = [branchId];
@@ -46,9 +54,9 @@ router.get('/orders', async (req, res, next) => {
       whereSql += ` AND oi.restaurant_id = $${params.length}`;
     }
 
-    if (station && station !== 'ALL') {
+    if (station !== 'ALL') {
       params.push(station);
-      whereSql += ` AND UPPER(oi.station_code) = $${params.length}`;
+      whereSql += ` AND UPPER(COALESCE(oi.station_code, '')) = $${params.length}`;
     }
 
     const sql = `
@@ -61,13 +69,13 @@ router.get('/orders', async (req, res, next) => {
         dt.name AS table_name,
         o.order_number,
         o.order_type,
-        o.status AS order_status,
+        UPPER(COALESCE(o.status, 'OPEN')) AS order_status,
         o.note AS order_note,
         o.opened_at,
         o.created_at AS order_created_at,
         oi.id AS item_id,
         oi.station_id,
-        UPPER(oi.station_code) AS station_code,
+        UPPER(COALESCE(oi.station_code, 'KITCHEN')) AS station_code,
         oi.item_name,
         oi.quantity,
         UPPER(COALESCE(oi.status, 'PENDING')) AS item_status,
@@ -76,7 +84,13 @@ router.get('/orders', async (req, res, next) => {
         oi.started_at,
         oi.ready_at,
         oi.created_at AS item_created_at,
-        ROUND(EXTRACT(EPOCH FROM (NOW() - COALESCE(oi.started_at, oi.sent_at, oi.created_at))) / 60.0, 1) AS elapsed_minutes
+        ROUND(
+          GREATEST(
+            0,
+            EXTRACT(EPOCH FROM (NOW() - COALESCE(oi.started_at, oi.sent_at, oi.created_at))) / 60.0
+          )::numeric,
+          1
+        ) AS elapsed_minutes
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       LEFT JOIN dining_tables dt ON dt.id = o.table_id
@@ -123,9 +137,59 @@ router.get('/orders', async (req, res, next) => {
 
     return res.json({
       branch_id: branchId,
-      station: station || 'ALL',
+      station,
       orders_count: ordersMap.size,
       orders: Array.from(ordersMap.values())
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/kds/orders/:orderId/status
+ * يسمح للـ POS بمتابعة جاهزية الطلب الكلية وحالة كل محطة
+ */
+router.get('/orders/:orderId/status', async (req, res, next) => {
+  try {
+    const orderId = Number(req.params.orderId);
+    if (!orderId || Number.isNaN(orderId)) {
+      return res.status(400).json({ error: 'orderId غير صالح' });
+    }
+
+    const orderRes = await pool.query(
+      `SELECT id, restaurant_id, branch_id, order_number, status, opened_at, closed_at
+       FROM orders WHERE id = $1`,
+      [orderId]
+    );
+
+    if (orderRes.rows.length === 0) {
+      return res.status(404).json({ error: 'الطلب غير موجود' });
+    }
+
+    const itemsRes = await pool.query(
+      `SELECT
+         id,
+         UPPER(COALESCE(station_code, 'KITCHEN')) AS station_code,
+         item_name,
+         quantity,
+         UPPER(COALESCE(status, 'PENDING')) AS status,
+         sent_at,
+         started_at,
+         ready_at
+       FROM order_items
+       WHERE order_id = $1 AND is_cancelled = false
+       ORDER BY id ASC`,
+      [orderId]
+    );
+
+    const activeItems = itemsRes.rows;
+    const allReady = activeItems.length > 0 && activeItems.every((i) => i.status === 'READY');
+
+    return res.json({
+      order: orderRes.rows[0],
+      all_items_ready: allReady,
+      items: activeItems
     });
   } catch (err) {
     next(err);
@@ -140,9 +204,11 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
   const client = await pool.connect();
   try {
     const itemId = Number(req.params.itemId);
-    const nextStatus = normalizeStatus(req.body.status);
-    const actorUserId = req.body.actor_user_id ? Number(req.body.actor_user_id) : (req.user?.id || null);
-    const reason = req.body.reason ? String(req.body.reason).trim() : null;
+    const nextStatus = normalizeStatus(req.body?.status);
+    const actorUserId = req.body?.actor_user_id
+      ? Number(req.body.actor_user_id)
+      : (req.user?.id ? Number(req.user.id) : null);
+    const reason = req.body?.reason ? String(req.body.reason).trim() : null;
 
     if (!itemId || Number.isNaN(itemId)) {
       return res.status(400).json({ error: 'itemId غير صالح' });
@@ -155,7 +221,13 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
     await client.query('BEGIN');
 
     const itemRes = await client.query(
-      `SELECT * FROM order_items WHERE id = $1 FOR UPDATE`,
+      `SELECT
+         id, restaurant_id, branch_id, order_id, station_id, station_code,
+         item_name, quantity, unit_price, status, is_cancelled,
+         sent_at, started_at, ready_at, served_at, cancelled_at
+       FROM order_items
+       WHERE id = $1
+       FOR UPDATE`,
       [itemId]
     );
 
@@ -194,14 +266,15 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
           ELSE ready_at
         END
       WHERE id = $2
-      RETURNING *
+      RETURNING
+        id, restaurant_id, branch_id, order_id, station_id, station_code,
+        item_name, quantity, status, is_cancelled, sent_at, started_at, ready_at
       `,
       [nextStatus, itemId]
     );
 
     const updatedItem = updateRes.rows[0];
 
-    // تسجيل الحدث في order_item_events
     await client.query(
       `
       INSERT INTO order_item_events (
@@ -228,7 +301,6 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
       ]
     );
 
-    // التحقق من جاهزية كل الأصناف غير الملغاة في نفس الطلب
     const remainingRes = await client.query(
       `
       SELECT COUNT(*)::int AS pending_or_prep_count
@@ -289,4 +361,3 @@ router.patch('/items/:itemId/status', async (req, res, next) => {
 });
 
 module.exports = router;
-        
